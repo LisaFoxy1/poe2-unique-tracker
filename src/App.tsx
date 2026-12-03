@@ -4133,45 +4133,76 @@ async function loadImportReconciliationSummary(
     const canonicalReady =
       await isCanonicalCatalogueReady(db);
 
+      // Determine which catalogue belongs to this profile.
+const profileRows = await db.select<
+  { kind: string }[]
+>(
+  `
+    SELECT kind
+    FROM collection_profiles
+    WHERE id = ?
+  `,
+  [profileId],
+);
+
+const isEarlyAccess =
+  profileRows[0]?.kind === "early-access";
+
+const catalogueTable = isEarlyAccess
+  ? "early_access_unique_variants"
+  : "unique_variants";
+
+const editionTable = isEarlyAccess
+  ? "early_access_unique_variant_editions"
+  : "unique_variant_editions";
+
     const catalogueItems = await db.select<
-      {
-        id: string;
-        family_id: string;
-        name: string;
-        base_type: string | null;
-        item_type: string;
-        variant_label: string | null;
-        is_legacy_only: number;
-        source: string;
-      }[]
-    >(`
-      SELECT
-        v.id,
-        v.family_id,
-        v.name,
-        v.base_type,
-        v.item_type,
-        v.variant_label,
-        v.is_legacy_only,
-        v.source
-      FROM unique_variants v
-      WHERE
-        ${
-          canonicalReady
-            ? "v.source IN ('poewiki', 'built-in-special')"
-            : "1 = 1"
-        }
-        AND NOT (
-          v.source = 'poewiki'
-          AND EXISTS (
-            SELECT 1
-            FROM unique_variants special
-            WHERE
-              special.family_id = v.family_id
-              AND special.source = 'built-in-special'
+  {
+    id: string;
+    family_id: string;
+    name: string;
+    base_type: string | null;
+    item_type: string;
+    variant_label: string | null;
+    is_legacy_only: number;
+    source: string;
+  }[]
+>(`
+  SELECT
+    v.id,
+    v.family_id,
+    v.name,
+    v.base_type,
+    v.item_type,
+    v.variant_label,
+    v.is_legacy_only,
+    v.source
+  FROM ${catalogueTable} v
+  WHERE
+    ${
+      isEarlyAccess
+        ? "1 = 1"
+        : canonicalReady
+          ? "v.source IN ('poewiki', 'built-in-special')"
+          : "1 = 1"
+    }
+    ${
+      isEarlyAccess
+        ? ""
+        : `
+          AND NOT (
+            v.source = 'poewiki'
+            AND EXISTS (
+              SELECT 1
+              FROM unique_variants special
+              WHERE
+                special.family_id = v.family_id
+                AND special.source = 'built-in-special'
+            )
           )
-        )
-    `);
+        `
+    }
+`);
 
     const importedItems = await db.select<
       {
@@ -4225,7 +4256,7 @@ async function loadImportReconciliationSummary(
       edition,
       availability,
       source
-    FROM unique_variant_editions
+    FROM ${editionTable}
   `);
 
     const importedStatusById = new Map<string, string>(

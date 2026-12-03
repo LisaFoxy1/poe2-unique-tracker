@@ -2,6 +2,7 @@ import Database from "@tauri-apps/plugin-sql";
 import { invoke } from "@tauri-apps/api/core";
 import { createTrackerBackup } from "./trackerSnapshot";
 import { join } from "@tauri-apps/api/path";
+import { isCanonicalCatalogueReady } from "./catalogueSync";
 
 const STANDARD_PROFILE_ID = "standard";
 const EARLY_ACCESS_STANDARD_ID = "early-access-standard";
@@ -96,6 +97,9 @@ await db.execute(
     backupDirectory,
   );
 
+  const canonicalReady =
+  await isCanonicalCatalogueReady(db);
+
   const statements: SqliteTransactionStatement[] = [
     // Prevent the migration from running twice.
     {
@@ -105,6 +109,62 @@ await db.execute(
       `,
       params: [MIGRATION_KEY],
     },
+
+    // Preserve the Early Access catalogue.
+{
+  sql: `
+    CREATE TABLE early_access_unique_variants AS
+    SELECT v.*
+    FROM unique_variants v
+    WHERE
+      ${
+        canonicalReady
+          ? "v.source IN ('poewiki', 'built-in-special')"
+          : "1 = 1"
+      }
+      AND NOT (
+        v.source = 'poewiki'
+        AND EXISTS (
+          SELECT 1
+          FROM unique_variants special
+          WHERE
+            special.family_id = v.family_id
+            AND special.source = 'built-in-special'
+        )
+      )
+  `,
+},
+
+// Ensure catalogue IDs remain unique.
+{
+  sql: `
+    CREATE UNIQUE INDEX early_access_variant_id
+    ON early_access_unique_variants (id)
+  `,
+},
+
+// Preserve special edition availability.
+{
+  sql: `
+    CREATE TABLE early_access_unique_variant_editions AS
+    SELECT editions.*
+    FROM unique_variant_editions editions
+    WHERE editions.variant_id IN (
+      SELECT id
+      FROM early_access_unique_variants
+    )
+  `,
+},
+
+{
+  sql: `
+    CREATE UNIQUE INDEX early_access_edition_id
+    ON early_access_unique_variant_editions (
+      variant_id,
+      edition
+    )
+  `,
+},
 
     // Create the historical Early Access Standard profile.
     {
