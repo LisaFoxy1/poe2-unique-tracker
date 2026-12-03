@@ -9294,7 +9294,9 @@ async function createBackupAndRestoreFromPrompt() {
 
           {activeProfile?.kind === "early-access" && (
   <span className="source-file">
-    Historical Early Access collection
+    {activeProfile.id === "early-access-standard"
+      ? "Early Access collection"
+      : "Historical Early Access league collection"}
   </span>
 )}
 

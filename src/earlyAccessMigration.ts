@@ -166,7 +166,10 @@ await db.execute(
   `,
 },
 
-    // Create the historical Early Access Standard profile.
+    // Create the separate, playable Early Access Standard collection.
+// The archived flag excludes it from normal league rollovers
+// and bulk operations targeting full-release collections.
+// Manual tracking remains available.
     {
       sql: `
         INSERT INTO collection_profiles (
@@ -246,6 +249,51 @@ await db.execute(
         STANDARD_PROFILE_ID,
       ],
     },
+
+    // Merge ownership from leagues that have not
+// already rolled over into Early Access Standard.
+{
+  sql: `
+    INSERT OR IGNORE INTO profile_unique_tracking (
+      profile_id,
+      unique_id,
+      flag
+    )
+    SELECT
+      ?,
+      tracking.unique_id,
+      tracking.flag
+    FROM profile_unique_tracking tracking
+    JOIN collection_profiles profiles
+      ON profiles.id = tracking.profile_id
+    WHERE profiles.kind = 'challenge'
+      AND profiles.is_archived = 0
+  `,
+  params: [EARLY_ACCESS_STANDARD_ID],
+},
+
+// Mark all collected Early Access Standard uniques
+// as reviewed after merging ownership.
+{
+  sql: `
+    INSERT OR REPLACE INTO profile_collection_review (
+      profile_id,
+      unique_id,
+      reviewed
+    )
+    SELECT
+      ?,
+      unique_id,
+      1
+    FROM profile_unique_tracking
+    WHERE profile_id = ?
+    GROUP BY unique_id
+  `,
+  params: [
+    EARLY_ACCESS_STANDARD_ID,
+    EARLY_ACCESS_STANDARD_ID,
+  ],
+},
 
     // Preserve all previous Early Access league profiles.
     {
