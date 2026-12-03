@@ -1752,13 +1752,29 @@ row.kind === "early-access",
   `);
 
   const requestedActive =
-    activeRows[0]?.value ?? STANDARD_PROFILE_ID;
+  activeRows[0]?.value ?? STANDARD_PROFILE_ID;
 
-  const activeProfileId = profiles.some(
-    (profile) => profile.id === requestedActive,
-  )
-    ? requestedActive
-    : STANDARD_PROFILE_ID;
+const earlyAccessPreference = await db.select<
+  { value: string }[]
+>(`
+  SELECT value
+  FROM app_meta
+  WHERE key = 'show_early_access_collections'
+`);
+
+const showEarlyAccess =
+  earlyAccessPreference[0]?.value !== "false";
+
+const activeProfileId = profiles.some(
+  (profile) =>
+    profile.id === requestedActive &&
+    (
+      showEarlyAccess ||
+      profile.kind !== "early-access"
+    ),
+)
+  ? requestedActive
+  : STANDARD_PROFILE_ID;
 
   if (activeProfileId !== requestedActive) {
     await db.execute(
@@ -5540,7 +5556,7 @@ useEffect(() => {
     return () => {
       unlistenAction?.();
     };
-  }, [database, activeProfileId]);
+  }, [database, activeProfileId, visibleCollectionProfiles]);
 
   useEffect(() => {
     async function initializeDatabase() {
@@ -6546,7 +6562,21 @@ async function showOverlayLoading(
         ON
           review.profile_id = profiles.id
           AND review.unique_id = ?
-      WHERE profiles.is_archived = 0
+      WHERE (
+  profiles.is_archived = 0
+  OR profiles.kind = 'early-access'
+)
+AND (
+  profiles.kind <> 'early-access'
+  OR COALESCE(
+    (
+      SELECT value
+      FROM app_meta
+      WHERE key = 'show_early_access_collections'
+    ),
+    'true'
+  ) <> 'false'
+)
       ORDER BY
         profiles.sort_order ASC,
         profiles.name ASC
@@ -6892,9 +6922,9 @@ try {
     }
 
     const profileExists =
-      collectionProfiles.some(
-        (profile) => profile.id === profileId,
-      );
+  visibleCollectionProfiles.some(
+    (profile) => profile.id === profileId,
+  );
 
     if (!profileExists) {
       return;
@@ -10159,14 +10189,14 @@ editionSources={
                     </option>
                   )}
 
-                {collectionProfiles
-                  .filter(
-                    (profile) =>
-                      pendingImportMode !==
-                        "color-coded-list" ||
-                      profile.kind ===
-                        "challenge",
-                  )
+                {visibleCollectionProfiles
+  .filter(
+    (profile) =>
+      pendingImportMode !==
+        "color-coded-list" ||
+      profile.kind ===
+        "challenge",
+  )
                   .map((profile) => (
                     <option
                       key={profile.id}
@@ -10584,7 +10614,7 @@ editionSources={
       {batchImportReviewOpen && database && (
   <ImportReviewModal
     database={database}
-    profiles={collectionProfiles}
+    profiles={visibleCollectionProfiles}
     uniques={uniques}
     statusColors={statusColors}
     collectionRules={collectionRules}
