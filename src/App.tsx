@@ -11261,7 +11261,6 @@ editionSources={
             </div>
 
             <div className="settings-section settings-divider-section">
-            <div className="settings-section settings-divider-section">
   <h3>Collection Display</h3>
 
   <p className="settings-help">
@@ -11286,6 +11285,7 @@ editionSources={
     </label>
   </div>
 </div>
+              <div className="settings-section settings-divider-section">
               <h3>Catalogue Updates</h3>
 
               <p className="settings-help">
