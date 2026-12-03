@@ -139,7 +139,7 @@ type ExtraTracking = Record<ExtraVariant, boolean>;
 type CollectionProfile = {
   id: string;
   name: string;
-  kind: "standard" | "challenge";
+  kind: "standard" | "challenge" | "early-access";
   isArchived: boolean;
 };
 
@@ -286,6 +286,11 @@ const COLOR_CODED_IMPORT_STATUS = {
 } as const;
 
 const STANDARD_PROFILE_ID = "standard";
+
+// Prevent normal league rollovers until the
+// Early Access transition has been implemented.
+const EARLY_ACCESS_TRANSITION_PENDING = true;
+
 const CURRENT_LEAGUE_PROFILE_ID = "current-league";
 
 const PENDING_DISCOVERY_NOTICES_META_KEY =
@@ -1702,8 +1707,9 @@ await db.execute(`
       kind,
       is_archived
     FROM collection_profiles
-    WHERE is_archived = 0
-    ORDER BY sort_order ASC, name ASC
+WHERE is_archived = 0
+   OR kind = 'early-access'
+ORDER BY sort_order ASC, name ASC
   `);
 
   const profiles: CollectionProfile[] =
@@ -1714,11 +1720,12 @@ await db.execute(`
         ): row is {
           id: string;
           name: string;
-          kind: "standard" | "challenge";
+          kind: "standard" | "challenge" | "early-access";
           is_archived: number;
         } =>
           row.kind === "standard" ||
-          row.kind === "challenge",
+row.kind === "challenge" ||
+row.kind === "early-access",
       )
       .map((row) => ({
         id: row.id,
@@ -2908,6 +2915,8 @@ const [appVersion, setAppVersion] = useState("");
     useState<ExtraTracking>(DEFAULT_EXTRA_TRACKING);
   const [showLegacyVariants, setShowLegacyVariants] =
     useState(true);
+  const [showEarlyAccessCollections, setShowEarlyAccessCollections] =
+    useState(true);
 
   const [catalogueUpdate, setCatalogueUpdate] =
     useState<CatalogueUpdateSummary | null>(null);
@@ -3053,6 +3062,16 @@ const [
       !isUniqueCollected(unique)
     );
   }
+
+  const visibleCollectionProfiles = useMemo(
+  () =>
+    showEarlyAccessCollections
+      ? collectionProfiles
+      : collectionProfiles.filter(
+          (profile) => profile.kind !== "early-access",
+        ),
+  [collectionProfiles, showEarlyAccessCollections],
+);
 
   const activeProfile = useMemo(
   () =>
@@ -3438,7 +3457,10 @@ async function initializeLiveLeagues(
             ),
         );
 
-      if (endedProfiles.length > 0) {
+      if (
+  endedProfiles.length > 0 &&
+  !EARLY_ACCESS_TRANSITION_PENDING
+) {
         const preview =
           await buildLeagueRolloverPreview(
             db,
@@ -3655,6 +3677,14 @@ async function executeLeagueRollover(
   profileId: string,
   commitChanges: boolean,
 ): Promise<LeagueRolloverPreview> {
+    if (
+    commitChanges &&
+    EARLY_ACCESS_TRANSITION_PENDING
+  ) {
+    throw new Error(
+      "League migration is disabled during the Early Access transition.",
+    );
+  }
   const preview =
     await buildLeagueRolloverPreview(
       db,
@@ -5018,6 +5048,60 @@ const isLegacyOnly =
     }
   }
 
+  async function changeShowEarlyAccessCollections(
+  enabled: boolean,
+) {
+  if (!database) {
+    return;
+  }
+
+  try {
+    // Switch to Standard before hiding the selected
+    // Early Access collection.
+    if (
+      !enabled &&
+      activeProfile?.kind === "early-access"
+    ) {
+      await loadCollectionData(
+        database,
+        STANDARD_PROFILE_ID,
+      );
+
+      await database.execute(
+        `
+          INSERT OR REPLACE INTO app_meta (key, value)
+          VALUES ('active_collection_profile', ?)
+        `,
+        [STANDARD_PROFILE_ID],
+      );
+
+      setActiveProfileId(STANDARD_PROFILE_ID);
+    }
+
+    // Save the display preference.
+    await database.execute(
+      `
+        INSERT OR REPLACE INTO app_meta (key, value)
+        VALUES ('show_early_access_collections', ?)
+      `,
+      [enabled ? "true" : "false"],
+    );
+
+    setShowEarlyAccessCollections(enabled);
+  } catch (error) {
+    console.error(
+      "Could not save Early Access display preference:",
+      error,
+    );
+
+    setAppError(
+      error instanceof Error
+        ? error.message
+        : String(error),
+    );
+  }
+}
+
   async function changeShowLegacyVariants(
     enabled: boolean,
   ) {
@@ -5688,6 +5772,13 @@ setActiveProfileId(
           WHERE key = 'show_legacy_variants'
         `);
 
+        const savedShowEarlyAccessCollections =
+  await db.select<{ value: string }[]>(`
+    SELECT value
+    FROM app_meta
+    WHERE key = 'show_early_access_collections'
+  `);
+
         const savedBackupMode =
   await db.select<
     { value: string }[]
@@ -5768,6 +5859,12 @@ const savedBackupFolder =
             savedShowLegacyVariants[0].value !== "false",
           );
         }
+
+        if (savedShowEarlyAccessCollections.length > 0) {
+  setShowEarlyAccessCollections(
+    savedShowEarlyAccessCollections[0].value !== "false",
+  );
+}
 
         const savedBackupModeValue =
   savedBackupMode[0]?.value;
@@ -9036,14 +9133,39 @@ async function createBackupAndRestoreFromPrompt() {
               )
             }
           >
-            {collectionProfiles.map((profile) => (
-              <option
-                key={profile.id}
-                value={profile.id}
-              >
-                {profile.name}
-              </option>
-            ))}
+            <optgroup label="Active Collections">
+  {visibleCollectionProfiles
+    .filter(
+      (profile) => profile.kind !== "early-access",
+    )
+    .map((profile) => (
+      <option
+        key={profile.id}
+        value={profile.id}
+      >
+        {profile.name}
+      </option>
+    ))}
+</optgroup>
+
+{visibleCollectionProfiles.some(
+  (profile) => profile.kind === "early-access",
+) && (
+  <optgroup label="Early Access">
+    {visibleCollectionProfiles
+      .filter(
+        (profile) => profile.kind === "early-access",
+      )
+      .map((profile) => (
+        <option
+          key={profile.id}
+          value={profile.id}
+        >
+          {profile.name}
+        </option>
+      ))}
+  </optgroup>
+)}
           </select>
 
           {rolloverPreview &&
@@ -9073,6 +9195,12 @@ async function createBackupAndRestoreFromPrompt() {
               ? `${uniques.length.toLocaleString()} catalogue entries loaded`
               : "Starting local database..."}
           </span>
+
+          {activeProfile?.kind === "early-access" && (
+  <span className="source-file">
+    Historical Early Access collection
+  </span>
+)}
 
           {activeProfile?.kind === "challenge" && (
             <span className="source-file">
@@ -11133,6 +11261,31 @@ editionSources={
             </div>
 
             <div className="settings-section settings-divider-section">
+            <div className="settings-section settings-divider-section">
+  <h3>Collection Display</h3>
+
+  <p className="settings-help">
+    Hidden Early Access collections retain all saved
+    ownership data and can be shown again at any time.
+  </p>
+
+  <div className="settings-toggle-list">
+    <label className="settings-toggle-row">
+      <span>Show Early Access Collections</span>
+
+      <input
+        type="checkbox"
+        checked={showEarlyAccessCollections}
+        disabled={!databaseReady}
+        onChange={(event) =>
+          void changeShowEarlyAccessCollections(
+            event.target.checked,
+          )
+        }
+      />
+    </label>
+  </div>
+</div>
               <h3>Catalogue Updates</h3>
 
               <p className="settings-help">

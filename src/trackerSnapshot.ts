@@ -27,7 +27,7 @@ type SqliteTransactionStatement = {
 type SnapshotProfile = {
   id: string;
   name: string;
-  kind: "standard" | "challenge";
+  kind: "standard" | "challenge" | "early-access";
   leagueKey: string;
   isArchived: boolean;
   sortOrder: number;
@@ -62,7 +62,7 @@ export type TrackerSnapshotPreview = {
   profiles: Array<{
     id: string;
     name: string;
-    kind: "standard" | "challenge";
+    kind: "standard" | "challenge" | "early-access";
     isArchived: boolean;
   }>;
   collectionRows: number;
@@ -252,14 +252,15 @@ async function parseSnapshotFile(
       continue;
     }
 
-    if (
-      kind !== "standard" &&
-      kind !== "challenge"
-    ) {
-      throw new Error(
-        `Snapshot profile "${name}" has an invalid profile type.`,
-      );
-    }
+      if (
+  kind !== "standard" &&
+  kind !== "challenge" &&
+  kind !== "early-access"
+) {
+  throw new Error(
+    `Snapshot profile "${name}" has an invalid profile type.`,
+  );
+}
 
     if (seenProfileIds.has(id)) {
       throw new Error(
@@ -394,7 +395,8 @@ async function parseSnapshotFile(
       (profile) =>
         profile.id ===
           requestedActiveProfileId &&
-        !profile.isArchived,
+(!profile.isArchived ||
+  profile.kind === "early-access"),
     )
       ? requestedActiveProfileId
       : STANDARD_PROFILE_ID;
