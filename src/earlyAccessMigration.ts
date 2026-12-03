@@ -100,6 +100,18 @@ await db.execute(
   const canonicalReady =
   await isCanonicalCatalogueReady(db);
 
+  const existingImportTables = await db.select<
+  { name: string }[]
+>(`
+  SELECT name
+  FROM sqlite_master
+  WHERE type = 'table'
+    AND name IN (
+      'import_reconciliation',
+      'import_manual_resolutions'
+    )
+`);
+
   const statements: SqliteTransactionStatement[] = [
     // Prevent the migration from running twice.
     {
@@ -355,16 +367,37 @@ await db.execute(
       params: [STANDARD_PROFILE_ID],
     },
 
-    // Remove outdated league discovery notifications.
-    {
-      sql: `
-        DELETE FROM app_meta
-        WHERE key IN (
-          'pending_new_league_detections_v1',
-          'pending_tracker_discovery_notices_v1'
-        )
-      `,
-    },
+    // Clear obsolete spreadsheet reference data.
+// Actual profile ownership has already been preserved.
+{
+  sql: "DELETE FROM imported_collection",
+},
+{
+  sql: "DELETE FROM unique_tracking",
+},
+{
+  sql: "DELETE FROM collection_review",
+},
+{
+  sql: "DELETE FROM import_review_progress",
+},
+
+...existingImportTables.map((table) => ({
+  sql: `DELETE FROM ${table.name}`,
+})),
+
+    // Remove outdated notifications and import metadata.
+{
+  sql: `
+    DELETE FROM app_meta
+    WHERE key IN (
+      'pending_new_league_detections_v1',
+      'pending_tracker_discovery_notices_v1',
+      'source_file',
+      'source_import_mode'
+    )
+  `,
+},
 
     // Select the fresh Standard collection.
     {

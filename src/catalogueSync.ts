@@ -1255,6 +1255,20 @@ export async function saveManualImportResolution(
     | string
     | null,
 ) {
+
+  const migrationState = await db.select<
+  { value: string }[]
+>(`
+  SELECT value
+  FROM app_meta
+  WHERE key = 'early_access_migration_v1'
+`);
+
+if (migrationState.length > 0) {
+  throw new Error(
+    "This legacy import method is no longer supported. Use the collection-specific import review screen instead.",
+  );
+}
   await ensureImportReconciliationSchema(
     db,
   );

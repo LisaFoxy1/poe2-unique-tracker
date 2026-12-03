@@ -3098,6 +3098,16 @@ const [
   [collectionProfiles, showEarlyAccessCollections],
 );
 
+const importableCollectionProfiles = useMemo(
+  () =>
+    visibleCollectionProfiles.filter(
+      (profile) =>
+        profile.kind !== "early-access" &&
+        !profile.isArchived,
+    ),
+  [visibleCollectionProfiles],
+);
+
   const activeProfile = useMemo(
   () =>
     collectionProfiles.find(
@@ -5799,6 +5809,8 @@ if (FULL_RELEASE_MIGRATION_ENABLED) {
 
     // Remove outdated discovery notices from memory.
     setDiscoveryNotices([]);
+
+    setImportMatchSummary(null);
   }
 }
 
@@ -8185,6 +8197,13 @@ setActiveProfileId(
   function openImportReviewScreen() {
     setSettingsOpen(false);
 
+    if (activeProfile?.kind === "early-access") {
+  setAppError(
+    "Switch to an active collection before reviewing spreadsheet matches.",
+  );
+  return;
+}
+
     if (
       sourceImportMode ===
       "color-coded-list"
@@ -8391,6 +8410,17 @@ setActiveProfileId(
     try {
       setIsImporting(true);
       setAppError("");
+
+      if (
+  !importableCollectionProfiles.some(
+    (profile) =>
+      profile.id === pendingImportProfileId,
+  )
+) {
+  throw new Error(
+    "Choose an active full-release collection before importing.",
+  );
+}
 
       if (
         pendingImportMode ===
@@ -9230,8 +9260,8 @@ async function createBackupAndRestoreFromPrompt() {
             }
           >
             <optgroup label="Active Collections">
-  {visibleCollectionProfiles
-    .filter(
+  {importableCollectionProfiles
+  .filter(
       (profile) => profile.kind !== "early-access",
     )
     .map((profile) => (
@@ -10647,7 +10677,7 @@ editionSources={
       {batchImportReviewOpen && database && (
   <ImportReviewModal
     database={database}
-    profiles={visibleCollectionProfiles}
+    profiles={importableCollectionProfiles}
     uniques={uniques}
     statusColors={statusColors}
     collectionRules={collectionRules}
