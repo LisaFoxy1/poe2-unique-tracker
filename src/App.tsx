@@ -18,6 +18,12 @@ import {
   monitorFromPoint,
   primaryMonitor,
 } from "@tauri-apps/api/window";
+import { appConfigDir } from "@tauri-apps/api/path";
+
+import {
+  prepareFullReleaseInstall,
+  migrateEarlyAccessCollections,
+} from "./earlyAccessMigration";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -290,6 +296,9 @@ const STANDARD_PROFILE_ID = "standard";
 // Prevent normal league rollovers until the
 // Early Access transition has been implemented.
 const EARLY_ACCESS_TRANSITION_PENDING = true;
+
+// Enable only when the full-release migration is ready.
+const FULL_RELEASE_MIGRATION_ENABLED = false;
 
 const CURRENT_LEAGUE_PROFILE_ID = "current-league";
 
@@ -5698,7 +5707,11 @@ if (canonicalReady) {
           `);
         }
 
-        const profileState =
+        if (FULL_RELEASE_MIGRATION_ENABLED) {
+  await prepareFullReleaseInstall(db);
+}
+
+let profileState =
   await initializeCollectionProfiles(db);
 
   await db.execute(`
@@ -5719,6 +5732,28 @@ if (canonicalReady) {
     'vestigial'
   )
 `);
+
+if (FULL_RELEASE_MIGRATION_ENABLED) {
+  const backupPath =
+    await migrateEarlyAccessCollections(
+      db,
+      await appConfigDir(),
+    );
+
+  if (backupPath) {
+    console.log(
+      "Early Access migration completed:",
+      backupPath,
+    );
+
+    // Reload profiles after the migration.
+    profileState =
+      await initializeCollectionProfiles(db);
+
+    // Remove outdated discovery notices from memory.
+    setDiscoveryNotices([]);
+  }
+}
 
 setCollectionProfiles(
   profileState.profiles,

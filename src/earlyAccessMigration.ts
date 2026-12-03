@@ -1,6 +1,7 @@
 import Database from "@tauri-apps/plugin-sql";
 import { invoke } from "@tauri-apps/api/core";
 import { createTrackerBackup } from "./trackerSnapshot";
+import { join } from "@tauri-apps/api/path";
 
 const STANDARD_PROFILE_ID = "standard";
 const EARLY_ACCESS_STANDARD_ID = "early-access-standard";
@@ -11,6 +12,46 @@ type SqliteTransactionStatement = {
   sql: string;
   params?: string[];
 };
+
+export async function prepareFullReleaseInstall(
+  db: Database,
+) {
+  const existingCollection = await db.select<
+    { has_existing_collection: number }[]
+  >(`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM app_meta
+        WHERE key = 'collection_profiles_migrated_v1'
+      )
+      OR EXISTS (
+        SELECT 1 FROM unique_tracking
+      )
+      OR EXISTS (
+        SELECT 1 FROM imported_collection
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name = 'collection_profiles'
+      )
+    ) AS has_existing_collection
+  `);
+
+  if (
+    Number(existingCollection[0]?.has_existing_collection) === 0
+  ) {
+    await db.execute(
+      `
+        INSERT OR IGNORE INTO app_meta (key, value)
+        VALUES (?, 'fresh-install')
+      `,
+      [MIGRATION_KEY],
+    );
+  }
+}
 
 export async function migrateEarlyAccessCollections(
   db: Database,
@@ -38,6 +79,17 @@ export async function migrateEarlyAccessCollections(
       "A backup folder is required before migrating Early Access collections.",
     );
   }
+
+  // Preserve the complete database before migrating.
+const databaseBackupPath = await join(
+  backupDirectory,
+  `poe2-pre-1.0-${Date.now()}.db`,
+);
+
+await db.execute(
+  "VACUUM INTO ?",
+  [databaseBackupPath],
+);
 
   const backup = await createTrackerBackup(
     db,
