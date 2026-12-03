@@ -4,9 +4,12 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import Database from "@tauri-apps/plugin-sql";
 import { read, utils, write } from "xlsx";
+import { isCanonicalCatalogueReady } from "./catalogueSync";
 
 const SNAPSHOT_FORMAT = "PoE 2 Unique Tracker Snapshot";
-const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 2;
+
+type SnapshotEra = "early-access" | "full-release";
 const STANDARD_PROFILE_ID = "standard";
 
 const TRACKING_FLAGS = [
@@ -22,6 +25,31 @@ type TrackingFlag = (typeof TRACKING_FLAGS)[number];
 type SqliteTransactionStatement = {
   sql: string;
   params?: string[];
+};
+
+type SnapshotCatalogueItem = {
+  id: string;
+  family_id: string;
+  name: string;
+  base_type: string | null;
+  item_type: string;
+  variant_label: string | null;
+  release_version: string | null;
+  drop_enabled: number;
+  drop_restricted: number;
+  is_replica: number;
+  has_legacy_variants: number;
+  is_legacy_only: number;
+  removal_version: string | null;
+  source: string;
+};
+
+type SnapshotEdition = {
+  variant_id: string;
+  edition: string;
+  availability: string;
+  source: string;
+  checked_at: number;
 };
 
 type SnapshotProfile = {
@@ -84,6 +112,22 @@ export type TrackerSnapshotRestoreSummary = {
   skippedUnknownUniques: number;
   activeProfileId: string;
 };
+
+async function getCollectionEra(
+  db: Database,
+): Promise<SnapshotEra> {
+  const migrationState = await db.select<
+    { value: string }[]
+  >(`
+    SELECT value
+    FROM app_meta
+    WHERE key = 'early_access_migration_v1'
+  `);
+
+  return migrationState.length > 0
+    ? "full-release"
+    : "early-access";
+}
 
 function fileNameFromPath(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
@@ -211,11 +255,21 @@ async function parseSnapshotFile(
     ),
   );
 
-  if (version !== SNAPSHOT_VERSION) {
+  if (version !== 1 && version !== SNAPSHOT_VERSION) {
     throw new Error(
       `Snapshot version ${version || "unknown"} is not supported by this version of PoE 2 Unique Tracker.`,
     );
   }
+
+  // Temporary protection until the new restore logic is ready.
+if (
+  version === 2 &&
+  getInfoValue(infoRows, "Collection Era") !== "early-access"
+) {
+  throw new Error(
+    "Full-release snapshot restoration is not implemented yet.",
+  );
+}
 
   const exportedAt =
     getInfoValue(
@@ -447,48 +501,72 @@ async function buildTrackerSnapshotWorkbook(
     );
   }
 
-  const catalogue =
-    await db.select<
-      Array<{
-        id: string;
-        name: string;
-        base_type: string | null;
-        item_type: string;
-        variant_label: string | null;
-      }>
-    >(`
-      SELECT
-        v.id,
-        v.name,
-        v.base_type,
-        v.item_type,
-        v.variant_label
-      FROM unique_variants v
-      WHERE
-        v.source IN (
-          'poewiki',
-          'built-in-special'
+  const era = await getCollectionEra(db);
+
+const canonicalReady =
+  await isCanonicalCatalogueReady(db);
+
+const catalogue =
+  await db.select<SnapshotCatalogueItem[]>(`
+    SELECT v.*
+    FROM unique_variants v
+    WHERE
+      ${
+        canonicalReady
+          ? "v.source IN ('poewiki', 'built-in-special')"
+          : "1 = 1"
+      }
+      AND NOT (
+        v.source = 'poewiki'
+        AND EXISTS (
+          SELECT 1
+          FROM unique_variants special
+          WHERE
+            special.family_id = v.family_id
+            AND special.source = 'built-in-special'
         )
-        AND NOT (
-          v.source = 'poewiki'
-          AND EXISTS (
-            SELECT 1
-            FROM unique_variants special
-            WHERE
-              special.family_id =
-                v.family_id
-              AND special.source =
-                'built-in-special'
-          )
-        )
-      ORDER BY
-        v.item_type ASC,
-        v.name ASC,
-        COALESCE(
-          v.variant_label,
-          ''
-        ) ASC
-    `);
+      )
+    ORDER BY
+      v.item_type ASC,
+      v.name ASC,
+      COALESCE(v.variant_label, '') ASC
+  `);
+
+const hasEarlyAccessProfiles = profiles.some(
+  (profile) => profile.kind === "early-access",
+);
+
+const earlyAccessCatalogue =
+  era === "early-access"
+    ? catalogue
+    : hasEarlyAccessProfiles
+      ? await db.select<SnapshotCatalogueItem[]>(`
+          SELECT *
+          FROM early_access_unique_variants
+          ORDER BY item_type, name, variant_label
+        `)
+      : [];
+
+const earlyAccessIds = new Set(
+  earlyAccessCatalogue.map((item) => item.id),
+);
+
+const earlyAccessEditions =
+  era === "early-access"
+    ? await db.select<SnapshotEdition[]>(`
+        SELECT *
+        FROM unique_variant_editions
+      `)
+    : hasEarlyAccessProfiles
+      ? await db.select<SnapshotEdition[]>(`
+          SELECT *
+          FROM early_access_unique_variant_editions
+        `)
+      : [];
+
+const frozenEditions = earlyAccessEditions.filter(
+  (edition) => earlyAccessIds.has(edition.variant_id),
+);
 
   const reviewRows =
     await db.select<
@@ -578,6 +656,7 @@ async function buildTrackerSnapshotWorkbook(
         ),
       ],
       ["App Version", appVersion],
+      ["Collection Era", era],
       ["Exported At", exportedAt],
       [
         "Active Profile ID",
@@ -622,9 +701,13 @@ async function buildTrackerSnapshotWorkbook(
   );
 
   const collectionRows =
-    profiles.flatMap(
-      (profile) =>
-        catalogue.map((item) => {
+  profiles.flatMap(
+    (profile) =>
+      (
+        profile.kind === "early-access"
+          ? earlyAccessCatalogue
+          : catalogue
+      ).map((item) => {
           const key =
             `${profile.id}|||${item.id}`;
 
@@ -694,6 +777,55 @@ async function buildTrackerSnapshotWorkbook(
     collectionSheet,
     "Collection",
   );
+
+  const earlyAccessCatalogueSheet =
+  utils.json_to_sheet(
+    earlyAccessCatalogue,
+    {
+      header: [
+        "id",
+        "family_id",
+        "name",
+        "base_type",
+        "item_type",
+        "variant_label",
+        "release_version",
+        "drop_enabled",
+        "drop_restricted",
+        "is_replica",
+        "has_legacy_variants",
+        "is_legacy_only",
+        "removal_version",
+        "source",
+      ],
+    },
+  );
+
+utils.book_append_sheet(
+  workbook,
+  earlyAccessCatalogueSheet,
+  "EA Catalogue",
+);
+
+const earlyAccessEditionsSheet =
+  utils.json_to_sheet(
+    frozenEditions,
+    {
+      header: [
+        "variant_id",
+        "edition",
+        "availability",
+        "source",
+        "checked_at",
+      ],
+    },
+  );
+
+utils.book_append_sheet(
+  workbook,
+  earlyAccessEditionsSheet,
+  "EA Editions",
+);
 
   return {
     workbook,
@@ -888,6 +1020,11 @@ export async function restoreTrackerSnapshot(
   db: Database,
   preview: TrackerSnapshotPreview,
 ): Promise<TrackerSnapshotRestoreSummary> {
+  if (await getCollectionEra(db) === "full-release") {
+  throw new Error(
+    "Full-release snapshot restoration is not implemented yet.",
+  );
+}
   const parsed =
     await parseSnapshotFile(
       preview.path,
