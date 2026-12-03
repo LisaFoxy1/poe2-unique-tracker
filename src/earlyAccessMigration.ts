@@ -1,0 +1,226 @@
+import Database from "@tauri-apps/plugin-sql";
+import { invoke } from "@tauri-apps/api/core";
+import { createTrackerBackup } from "./trackerSnapshot";
+
+const STANDARD_PROFILE_ID = "standard";
+const EARLY_ACCESS_STANDARD_ID = "early-access-standard";
+
+const MIGRATION_KEY = "early_access_migration_v1";
+
+type SqliteTransactionStatement = {
+  sql: string;
+  params?: string[];
+};
+
+export async function migrateEarlyAccessCollections(
+  db: Database,
+  backupDirectory: string,
+) {
+  // Check whether the migration has already happened.
+  const migrationState = await db.select<
+    { value: string }[]
+  >(
+    `
+      SELECT value
+      FROM app_meta
+      WHERE key = ?
+    `,
+    [MIGRATION_KEY],
+  );
+
+  if (migrationState.length > 0) {
+    return null;
+  }
+
+  // Never migrate without creating a backup first.
+  if (!backupDirectory) {
+    throw new Error(
+      "A backup folder is required before migrating Early Access collections.",
+    );
+  }
+
+  const backup = await createTrackerBackup(
+    db,
+    backupDirectory,
+  );
+
+  const statements: SqliteTransactionStatement[] = [
+    // Prevent the migration from running twice.
+    {
+      sql: `
+        INSERT INTO app_meta (key, value)
+        VALUES (?, 'yes')
+      `,
+      params: [MIGRATION_KEY],
+    },
+
+    // Create the historical Early Access Standard profile.
+    {
+      sql: `
+        INSERT INTO collection_profiles (
+          id,
+          name,
+          kind,
+          league_key,
+          is_archived,
+          sort_order,
+          created_at
+        )
+        SELECT
+          ?,
+          'Early Access Standard',
+          'early-access',
+          NULL,
+          1,
+          100,
+          created_at
+        FROM collection_profiles
+        WHERE id = ?
+      `,
+      params: [
+        EARLY_ACCESS_STANDARD_ID,
+        STANDARD_PROFILE_ID,
+      ],
+    },
+
+    // Move existing Standard ownership flags.
+    {
+      sql: `
+        UPDATE profile_unique_tracking
+        SET profile_id = ?
+        WHERE profile_id = ?
+      `,
+      params: [
+        EARLY_ACCESS_STANDARD_ID,
+        STANDARD_PROFILE_ID,
+      ],
+    },
+
+    // Move existing Standard review statuses.
+    {
+      sql: `
+        UPDATE profile_collection_review
+        SET profile_id = ?
+        WHERE profile_id = ?
+      `,
+      params: [
+        EARLY_ACCESS_STANDARD_ID,
+        STANDARD_PROFILE_ID,
+      ],
+    },
+
+    // Ensure the manual import review table exists.
+    {
+      sql: `
+        CREATE TABLE IF NOT EXISTS import_review_progress (
+          profile_id TEXT NOT NULL,
+          import_id TEXT NOT NULL,
+          decision TEXT NOT NULL,
+          confirmed_at INTEGER NOT NULL,
+          PRIMARY KEY (profile_id, import_id)
+        )
+      `,
+    },
+
+    // Preserve Standard's manual import review history.
+    {
+      sql: `
+        UPDATE import_review_progress
+        SET profile_id = ?
+        WHERE profile_id = ?
+      `,
+      params: [
+        EARLY_ACCESS_STANDARD_ID,
+        STANDARD_PROFILE_ID,
+      ],
+    },
+
+    // Preserve all previous Early Access league profiles.
+    {
+      sql: `
+        UPDATE collection_profiles
+        SET
+          kind = 'early-access',
+          is_archived = 1,
+          sort_order = 110
+        WHERE kind = 'challenge'
+      `,
+    },
+
+    // Redirect historical rollover records.
+    {
+      sql: `
+        UPDATE league_rollovers
+        SET
+          new_league_key = ?,
+          new_league_name = 'Early Access Standard'
+        WHERE new_league_key = ?
+      `,
+      params: [
+        EARLY_ACCESS_STANDARD_ID,
+        STANDARD_PROFILE_ID,
+      ],
+    },
+
+    // Make the original Standard profile a fresh collection.
+    {
+      sql: `
+        UPDATE collection_profiles
+        SET
+          name = 'Standard',
+          kind = 'standard',
+          is_archived = 0,
+          sort_order = 0,
+          created_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `,
+      params: [STANDARD_PROFILE_ID],
+    },
+
+    // Mark existing catalogue entries as Missing in Standard.
+    {
+      sql: `
+        INSERT OR IGNORE INTO profile_collection_review (
+          profile_id,
+          unique_id,
+          reviewed
+        )
+        SELECT ?, id, 1
+        FROM unique_variants
+        WHERE source IN (
+          'poewiki',
+          'built-in-special'
+        )
+      `,
+      params: [STANDARD_PROFILE_ID],
+    },
+
+    // Remove outdated league discovery notifications.
+    {
+      sql: `
+        DELETE FROM app_meta
+        WHERE key IN (
+          'pending_new_league_detections_v1',
+          'pending_tracker_discovery_notices_v1'
+        )
+      `,
+    },
+
+    // Select the fresh Standard collection.
+    {
+      sql: `
+        INSERT OR REPLACE INTO app_meta (key, value)
+        VALUES ('active_collection_profile', ?)
+      `,
+      params: [STANDARD_PROFILE_ID],
+    },
+  ];
+
+  // Execute everything as one database transaction.
+  await invoke("execute_sqlite_transaction", {
+    statements,
+    commit: true,
+  });
+
+  return backup.path;
+}
