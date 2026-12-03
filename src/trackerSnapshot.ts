@@ -10,6 +10,14 @@ const SNAPSHOT_FORMAT = "PoE 2 Unique Tracker Snapshot";
 const SNAPSHOT_VERSION = 2;
 
 type SnapshotEra = "early-access" | "full-release";
+type DetectedSnapshotEra = SnapshotEra | "unknown";
+
+// Conservative cutoff for old-format snapshots.
+// Replace with the confirmed launch timestamp before release.
+const FULL_RELEASE_CUTOFF = Date.parse(
+  "2026-12-11T00:00:00+01:00",
+);
+
 const STANDARD_PROFILE_ID = "standard";
 
 const TRACKING_FLAGS = [
@@ -74,6 +82,10 @@ type SnapshotCollectionRow = {
 };
 
 type ParsedSnapshot = {
+  version: number;
+  era: DetectedSnapshotEra;
+  earlyAccessCatalogue: SnapshotCatalogueItem[];
+  earlyAccessEditions: SnapshotEdition[];
   fileName: string;
   path: string;
   exportedAt: string;
@@ -83,6 +95,8 @@ type ParsedSnapshot = {
 };
 
 export type TrackerSnapshotPreview = {
+  version: number;
+era: DetectedSnapshotEra;
   fileName: string;
   path: string;
   exportedAt: string;
@@ -200,6 +214,180 @@ function getRequiredSheet(
   return sheet;
 }
 
+function detectSnapshotEra(
+  version: number,
+  exportedAt: string,
+  recordedEra: string,
+): DetectedSnapshotEra {
+  // Version 2 explicitly records the collection era.
+  if (version === 2) {
+    if (
+      recordedEra === "early-access" ||
+      recordedEra === "full-release"
+    ) {
+      return recordedEra;
+    }
+
+    throw new Error(
+      "The snapshot has an invalid or missing collection era.",
+    );
+  }
+
+  // Version 1 snapshots only have an export timestamp.
+  const exportedTime = Date.parse(exportedAt);
+
+  if (!Number.isFinite(exportedTime)) {
+    return "unknown";
+  }
+
+  return exportedTime < FULL_RELEASE_CUTOFF
+    ? "early-access"
+    : "unknown";
+}
+
+function parseEarlyAccessCatalogue(
+  workbook: ReturnType<typeof read>,
+): SnapshotCatalogueItem[] {
+  const sheet = getRequiredSheet(
+    workbook,
+    "EA Catalogue",
+  );
+
+  const rows = utils.sheet_to_json<
+    Record<string, unknown>
+  >(sheet, {
+    defval: null,
+    raw: true,
+  });
+
+  const seenIds = new Set<string>();
+
+  function readFlag(value: unknown): number {
+    if (value !== 0 && value !== 1) {
+      throw new Error(
+        "The Early Access catalogue contains an invalid numeric flag.",
+      );
+    }
+
+    return value;
+  }
+
+  return rows.map((row) => {
+    const id = text(row.id);
+    const familyId = text(row.family_id);
+    const name = text(row.name);
+    const itemType = text(row.item_type);
+    const source = text(row.source);
+
+    if (
+      !id ||
+      !familyId ||
+      !name ||
+      !itemType ||
+      !source
+    ) {
+      throw new Error(
+        "The Early Access catalogue contains an incomplete unique entry.",
+      );
+    }
+
+    if (seenIds.has(id)) {
+      throw new Error(
+        `Duplicate Early Access unique ID "${id}".`,
+      );
+    }
+
+    seenIds.add(id);
+
+    return {
+      id,
+      family_id: familyId,
+      name,
+      base_type: text(row.base_type) || null,
+      item_type: itemType,
+      variant_label: text(row.variant_label) || null,
+      release_version: text(row.release_version) || null,
+      drop_enabled: readFlag(row.drop_enabled),
+      drop_restricted: readFlag(row.drop_restricted),
+      is_replica: readFlag(row.is_replica),
+      has_legacy_variants: readFlag(
+        row.has_legacy_variants,
+      ),
+      is_legacy_only: readFlag(row.is_legacy_only),
+      removal_version: text(row.removal_version) || null,
+      source,
+    };
+  });
+}
+
+function parseEarlyAccessEditions(
+  workbook: ReturnType<typeof read>,
+  catalogue: SnapshotCatalogueItem[],
+): SnapshotEdition[] {
+  const sheet = getRequiredSheet(
+    workbook,
+    "EA Editions",
+  );
+
+  const rows = utils.sheet_to_json<
+    Record<string, unknown>
+  >(sheet, {
+    defval: null,
+    raw: true,
+  });
+
+  const catalogueIds = new Set(
+    catalogue.map((item) => item.id),
+  );
+
+  const seenEditions = new Set<string>();
+
+  return rows.map((row) => {
+    const variantId = text(row.variant_id);
+    const edition = text(row.edition);
+    const availability = text(row.availability);
+    const source = text(row.source);
+    const checkedAt = Number(row.checked_at);
+
+    if (!catalogueIds.has(variantId)) {
+      throw new Error(
+        `Early Access edition references unknown unique "${variantId}".`,
+      );
+    }
+
+    if (
+      !edition ||
+      !availability ||
+      !source ||
+      row.checked_at === null ||
+      !Number.isSafeInteger(checkedAt) ||
+      checkedAt < 0
+    ) {
+      throw new Error(
+        "The Early Access catalogue contains invalid edition information.",
+      );
+    }
+
+    const key = `${variantId}|||${edition}`;
+
+    if (seenEditions.has(key)) {
+      throw new Error(
+        `Duplicate Early Access edition "${key}".`,
+      );
+    }
+
+    seenEditions.add(key);
+
+    return {
+      variant_id: variantId,
+      edition,
+      availability,
+      source,
+      checked_at: checkedAt,
+    };
+  });
+}
+
 async function parseSnapshotFile(
   path: string,
 ): Promise<ParsedSnapshot> {
@@ -261,21 +449,30 @@ async function parseSnapshotFile(
     );
   }
 
-  // Temporary protection until the new restore logic is ready.
-if (
-  version === 2 &&
-  getInfoValue(infoRows, "Collection Era") !== "early-access"
-) {
-  throw new Error(
-    "Full-release snapshot restoration is not implemented yet.",
-  );
-}
-
   const exportedAt =
     getInfoValue(
       infoRows,
       "Exported At",
     );
+
+    const era = detectSnapshotEra(
+  version,
+  exportedAt,
+  getInfoValue(infoRows, "Collection Era"),
+);
+
+const earlyAccessCatalogue =
+  version === 2
+    ? parseEarlyAccessCatalogue(workbook)
+    : [];
+
+const earlyAccessEditions =
+  version === 2
+    ? parseEarlyAccessEditions(
+        workbook,
+        earlyAccessCatalogue,
+      )
+    : [];
 
   const requestedActiveProfileId =
     getInfoValue(
@@ -444,6 +641,44 @@ if (
     });
   }
 
+  const earlyAccessProfileIds = new Set(
+  profiles
+    .filter(
+      (profile) => profile.kind === "early-access",
+    )
+    .map((profile) => profile.id),
+);
+
+if (
+  era !== "full-release" &&
+  earlyAccessProfileIds.size > 0
+) {
+  throw new Error(
+    "The snapshot contains unexpected Early Access profiles.",
+  );
+}
+
+if (version === 2) {
+  const frozenIds = new Set(
+    earlyAccessCatalogue.map((item) => item.id),
+  );
+
+  for (const row of collection) {
+    const usesEarlyAccessCatalogue =
+      era === "early-access" ||
+      earlyAccessProfileIds.has(row.profileId);
+
+    if (
+      usesEarlyAccessCatalogue &&
+      !frozenIds.has(row.uniqueId)
+    ) {
+      throw new Error(
+        `Early Access collection references unknown unique "${row.name}".`,
+      );
+    }
+  }
+}
+
   const activeProfileId =
     profiles.some(
       (profile) =>
@@ -456,7 +691,11 @@ if (
       : STANDARD_PROFILE_ID;
 
   return {
-    fileName: fileNameFromPath(path),
+  version,
+  era,
+  earlyAccessCatalogue,
+  earlyAccessEditions,
+  fileName: fileNameFromPath(path),
     path,
     exportedAt,
     activeProfileId,
@@ -994,8 +1233,10 @@ export async function chooseTrackerSnapshot():
     );
 
   return {
-    fileName:
-      parsed.fileName,
+  version: parsed.version,
+  era: parsed.era,
+  fileName:
+    parsed.fileName,
     path: parsed.path,
     exportedAt:
       parsed.exportedAt,
@@ -1029,6 +1270,13 @@ export async function restoreTrackerSnapshot(
     await parseSnapshotFile(
       preview.path,
     );
+
+    // Temporary protection until era-aware restoration is ready.
+if (parsed.era !== "early-access") {
+  throw new Error(
+    "Restoration of this snapshot era is not implemented yet.",
+  );
+}
 
   const currentCatalogue =
     await db.select<
