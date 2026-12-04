@@ -8791,7 +8791,7 @@ setActiveProfileId(
 }
 
 async function handleChooseTrackerSnapshot() {
-  if (snapshotBusy) {
+  if (!database || snapshotBusy) {
     return;
   }
 
@@ -8802,7 +8802,7 @@ async function handleChooseTrackerSnapshot() {
     setAppError("");
 
     const preview =
-      await chooseTrackerSnapshot();
+  await chooseTrackerSnapshot(database);
 
     if (!preview) {
       return;
@@ -9007,11 +9007,14 @@ setAppError("");
       profileState.activeProfileId,
     );
 
-    setSourceFile(
-      result.fileName,
-    );
-
-    setSourceImportMode(null);
+    if (
+  pendingSnapshotRestore.restoreMode !==
+  "early-access-only"
+) {
+  setSourceFile(result.fileName);
+  setSourceImportMode(null);
+  setDiscoveryNotices([]);
+}
     setPendingSnapshotRestore(null);
     setBackupSetupOpen(false);
     setBackupPromptOpen(false);
@@ -10762,10 +10765,13 @@ editionSources={
       </p>
 
       <p className="catalogue-update-note">
-        Your existing Standard, league,
-        and archived collection data will
-        be replaced by the snapshot.
-      </p>
+  {pendingSnapshotRestore.restoreMode ===
+  "early-access-only"
+    ? "Your existing Early Access collections will be replaced. Your full-release Standard and league collections will remain unchanged."
+    : pendingSnapshotRestore.restoreMode === "unknown"
+      ? "The collection era could not be determined. Restoration requires additional confirmation."
+      : "Your existing Standard, league, and archived collection data will be replaced by the snapshot."}
+</p>
 
       {snapshotRestoreError && (
   <div

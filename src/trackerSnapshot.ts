@@ -11,6 +11,13 @@ const SNAPSHOT_VERSION = 2;
 
 type SnapshotEra = "early-access" | "full-release";
 type DetectedSnapshotEra = SnapshotEra | "unknown";
+type SnapshotRestoreMode =
+  | "all"
+  | "early-access-only"
+  | "unknown";
+
+const EARLY_ACCESS_STANDARD_ID =
+  "early-access-standard";
 
 // Conservative cutoff for old-format snapshots.
 // Replace with the confirmed launch timestamp before release.
@@ -95,6 +102,7 @@ type ParsedSnapshot = {
 };
 
 export type TrackerSnapshotPreview = {
+  restoreMode: SnapshotRestoreMode;
   version: number;
 era: DetectedSnapshotEra;
   fileName: string;
@@ -141,6 +149,123 @@ async function getCollectionEra(
   return migrationState.length > 0
     ? "full-release"
     : "early-access";
+}
+
+function getSnapshotRestoreMode(
+  sourceEra: DetectedSnapshotEra,
+  targetEra: SnapshotEra,
+): SnapshotRestoreMode {
+  if (sourceEra === "unknown") {
+    return "unknown";
+  }
+
+  if (
+    sourceEra === "full-release" &&
+    targetEra === "early-access"
+  ) {
+    throw new Error(
+      "A full-release snapshot cannot be restored before the Early Access transition.",
+    );
+  }
+
+  return sourceEra === "early-access" &&
+    targetEra === "full-release"
+    ? "early-access-only"
+    : "all";
+}
+
+function convertEarlyAccessSnapshot(
+  snapshot: ParsedSnapshot,
+): ParsedSnapshot {
+  const profileIds = new Map<string, string>();
+
+  const endingLeagueIds = new Set(
+    snapshot.profiles
+      .filter(
+        (profile) =>
+          profile.kind === "challenge" &&
+          !profile.isArchived,
+      )
+      .map((profile) => profile.id),
+  );
+
+  const profiles: SnapshotProfile[] =
+    snapshot.profiles.map((profile) => {
+      const isStandard =
+        profile.id === STANDARD_PROFILE_ID;
+
+      const id = isStandard
+        ? EARLY_ACCESS_STANDARD_ID
+        : `early-access:${profile.id}`;
+
+      profileIds.set(profile.id, id);
+
+      return {
+        ...profile,
+        id,
+        name: isStandard
+          ? "Early Access Standard"
+          : profile.name,
+        kind: "early-access",
+        isArchived: true,
+        sortOrder: isStandard ? 100 : 110,
+      };
+    });
+
+  const collection = snapshot.collection.map(
+    (row) => ({
+      ...row,
+      profileId: profileIds.get(row.profileId)!,
+      flags: [...row.flags],
+    }),
+  );
+
+  const standardRows = new Map(
+    collection
+      .filter(
+        (row) =>
+          row.profileId === EARLY_ACCESS_STANDARD_ID,
+      )
+      .map((row) => [row.uniqueId, row]),
+  );
+
+  // Merge ownership from leagues that had not ended
+  // when this snapshot was exported.
+  for (const row of snapshot.collection) {
+    if (
+      !endingLeagueIds.has(row.profileId) ||
+      row.flags.length === 0
+    ) {
+      continue;
+    }
+
+    const existing = standardRows.get(row.uniqueId);
+
+    if (existing) {
+      existing.flags = Array.from(
+        new Set([...existing.flags, ...row.flags]),
+      );
+
+      existing.reviewed = true;
+    } else {
+      const mergedRow = {
+        ...row,
+        profileId: EARLY_ACCESS_STANDARD_ID,
+        flags: [...row.flags],
+        reviewed: true,
+      };
+
+      collection.push(mergedRow);
+      standardRows.set(row.uniqueId, mergedRow);
+    }
+  }
+
+  return {
+    ...snapshot,
+    profiles,
+    collection,
+    activeProfileId: STANDARD_PROFILE_ID,
+  };
 }
 
 function fileNameFromPath(path: string) {
@@ -1205,8 +1330,9 @@ export async function createTrackerBackup(
   };
 }
 
-export async function chooseTrackerSnapshot():
-  Promise<TrackerSnapshotPreview | null> {
+export async function chooseTrackerSnapshot(
+  db: Database,
+): Promise<TrackerSnapshotPreview | null> {
   const selected =
     await open({
       multiple: false,
@@ -1227,12 +1353,20 @@ export async function chooseTrackerSnapshot():
     return null;
   }
 
-  const parsed =
-    await parseSnapshotFile(
-      selected,
-    );
+  const source = await parseSnapshotFile(selected);
 
-  return {
+const restoreMode = getSnapshotRestoreMode(
+  source.era,
+  await getCollectionEra(db),
+);
+
+const parsed =
+  restoreMode === "early-access-only"
+    ? convertEarlyAccessSnapshot(source)
+    : source;
+
+ return {
+  restoreMode,
   version: parsed.version,
   era: parsed.era,
   fileName:
@@ -1261,22 +1395,93 @@ export async function restoreTrackerSnapshot(
   db: Database,
   preview: TrackerSnapshotPreview,
 ): Promise<TrackerSnapshotRestoreSummary> {
-  if (await getCollectionEra(db) === "full-release") {
-  throw new Error(
-    "Full-release snapshot restoration is not implemented yet.",
-  );
-}
-  const parsed =
-    await parseSnapshotFile(
-      preview.path,
-    );
+  const source = await parseSnapshotFile(preview.path);
+const targetEra = await getCollectionEra(db);
 
-    // Temporary protection until era-aware restoration is ready.
-if (parsed.era !== "early-access") {
+const restoreMode = getSnapshotRestoreMode(
+  source.era,
+  targetEra,
+);
+
+if (
+  source.era !== preview.era ||
+  source.version !== preview.version ||
+  restoreMode !== preview.restoreMode
+) {
   throw new Error(
-    "Restoration of this snapshot era is not implemented yet.",
+    "The snapshot restore mode has changed. Please select the snapshot again.",
   );
 }
+
+if (restoreMode === "unknown") {
+  throw new Error(
+    "The collection era must be confirmed before restoring this snapshot.",
+  );
+}
+
+const earlyAccessOnly =
+  restoreMode === "early-access-only";
+
+const parsed = earlyAccessOnly
+  ? convertEarlyAccessSnapshot(source)
+  : source;
+
+const hasEarlyAccessProfiles =
+  parsed.profiles.some(
+    (profile) => profile.kind === "early-access",
+  );
+
+let frozenCatalogue =
+  parsed.earlyAccessCatalogue;
+
+let frozenEditions =
+  parsed.earlyAccessEditions;
+
+// Older snapshots do not contain catalogue metadata.
+// Use an existing frozen catalogue if available.
+if (earlyAccessOnly && parsed.version === 1) {
+  const tables = await db.select<
+    { name: string }[]
+  >(`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table'
+      AND name IN (
+        'early_access_unique_variants',
+        'early_access_unique_variant_editions'
+      )
+  `);
+
+  if (tables.length !== 2) {
+    throw new Error(
+      "This older snapshot requires an existing Early Access catalogue. No collections were changed.",
+    );
+  }
+
+  frozenCatalogue =
+    await db.select<SnapshotCatalogueItem[]>(`
+      SELECT *
+      FROM early_access_unique_variants
+    `);
+
+  frozenEditions =
+    await db.select<SnapshotEdition[]>(`
+      SELECT *
+      FROM early_access_unique_variant_editions
+    `);
+}
+
+const frozenIds = new Set(
+  frozenCatalogue.map((item) => item.id),
+);
+
+const earlyAccessProfileIds = new Set(
+  parsed.profiles
+    .filter(
+      (profile) => profile.kind === "early-access",
+    )
+    .map((profile) => profile.id),
+);
 
   const currentCatalogue =
     await db.select<
@@ -1356,14 +1561,21 @@ if (parsed.era !== "early-access") {
     const row of
     parsed.collection
   ) {
-    let resolvedUniqueId =
-      row.uniqueId;
+    let resolvedUniqueId = row.uniqueId;
 
-    if (
-      !knownIds.has(
-        resolvedUniqueId,
-      )
-    ) {
+const isEarlyAccessRow =
+  earlyAccessProfileIds.has(row.profileId);
+
+if (isEarlyAccessRow && !frozenIds.has(row.uniqueId)) {
+  throw new Error(
+    `The frozen Early Access catalogue does not contain "${row.name}". No collections were changed.`,
+  );
+}
+
+if (
+  !isEarlyAccessRow &&
+  !knownIds.has(resolvedUniqueId)
+) {
       const fallback =
         fallbackIds.get(
           uniqueFallbackKey(
@@ -1380,11 +1592,26 @@ if (parsed.era !== "early-access") {
           fallback[0];
         remappedUniqueIds += 1;
       } else {
-        skippedUnknownUniques +=
-          1;
-        continue;
+        if (row.flags.length > 0) {
+  throw new Error(
+    `Could not safely restore ownership of "${row.name}". No collections were changed.`,
+  );
+}
+
+skippedUnknownUniques += 1;
+continue;
       }
     }
+
+    if (
+  resolvedRows.has(
+    `${row.profileId}|||${resolvedUniqueId}`,
+  )
+) {
+  throw new Error(
+    `Multiple snapshot rows resolve to "${row.name}" in the same collection. No collections were changed.`,
+  );
+}
 
     resolvedRows.set(
       `${row.profileId}|||${resolvedUniqueId}`,
@@ -1395,35 +1622,195 @@ if (parsed.era !== "early-access") {
     );
   }
 
-  const statements:
-    SqliteTransactionStatement[] =
-    [
-      {
+  const earlyAccessFilter = `
+  SELECT id
+  FROM collection_profiles
+  WHERE kind = 'early-access'
+`;
+
+const profileFilter = earlyAccessOnly
+  ? `WHERE profile_id IN (${earlyAccessFilter})`
+  : "";
+
+const rolloverFilter = earlyAccessOnly
+  ? `WHERE archived_profile_id IN (${earlyAccessFilter})
+       OR new_league_key IN (${earlyAccessFilter})`
+  : "";
+
+const statements: SqliteTransactionStatement[] = [
+  {
+    sql: `
+      DELETE FROM profile_unique_tracking
+      ${profileFilter}
+    `,
+  },
+  {
+    sql: `
+      DELETE FROM profile_collection_review
+      ${profileFilter}
+    `,
+  },
+  {
+    sql: `
+      CREATE TABLE IF NOT EXISTS import_review_progress (
+        profile_id TEXT NOT NULL,
+        import_id TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        confirmed_at INTEGER NOT NULL,
+        PRIMARY KEY (profile_id, import_id)
+      )
+    `,
+  },
+  {
+    sql: `
+      DELETE FROM import_review_progress
+      ${profileFilter}
+    `,
+  },
+  {
+    sql: `
+      DELETE FROM league_rollover_changes
+      WHERE rollover_id IN (
+        SELECT id
+        FROM league_rollovers
+        ${rolloverFilter}
+      )
+    `,
+  },
+  {
+    sql: `
+      DELETE FROM league_rollovers
+      ${rolloverFilter}
+    `,
+  },
+  {
+    sql: `
+      DELETE FROM collection_profiles
+      ${earlyAccessOnly
+        ? "WHERE kind = 'early-access'"
+        : ""}
+    `,
+  },
+];
+
+if (targetEra === "full-release") {
+  statements.push(
+    {
+      sql: `
+        CREATE TABLE IF NOT EXISTS
+          early_access_unique_variants AS
+        SELECT *
+        FROM unique_variants
+        WHERE 0
+      `,
+    },
+    {
+      sql: `
+        CREATE UNIQUE INDEX IF NOT EXISTS
+          early_access_variant_id
+        ON early_access_unique_variants (id)
+      `,
+    },
+    {
+      sql: `
+        CREATE TABLE IF NOT EXISTS
+          early_access_unique_variant_editions AS
+        SELECT *
+        FROM unique_variant_editions
+        WHERE 0
+      `,
+    },
+    {
+      sql: `
+        CREATE UNIQUE INDEX IF NOT EXISTS
+          early_access_edition_id
+        ON early_access_unique_variant_editions (
+          variant_id,
+          edition
+        )
+      `,
+    },
+    {
+      sql: "DELETE FROM early_access_unique_variant_editions",
+    },
+    {
+      sql: "DELETE FROM early_access_unique_variants",
+    },
+  );
+
+  if (hasEarlyAccessProfiles) {
+    for (const item of frozenCatalogue) {
+      statements.push({
         sql: `
-          DELETE FROM profile_unique_tracking
+          INSERT INTO early_access_unique_variants (
+            id,
+            family_id,
+            name,
+            base_type,
+            item_type,
+            variant_label,
+            release_version,
+            drop_enabled,
+            drop_restricted,
+            is_replica,
+            has_legacy_variants,
+            is_legacy_only,
+            removal_version,
+            source
+          )
+          VALUES (
+            ?, ?, ?,
+            NULLIF(?, ''),
+            ?,
+            NULLIF(?, ''),
+            NULLIF(?, ''),
+            ?, ?, ?, ?, ?,
+            NULLIF(?, ''),
+            ?
+          )
         `,
-      },
-      {
+        params: [
+          item.id,
+          item.family_id,
+          item.name,
+          item.base_type ?? "",
+          item.item_type,
+          item.variant_label ?? "",
+          item.release_version ?? "",
+          String(item.drop_enabled),
+          String(item.drop_restricted),
+          String(item.is_replica),
+          String(item.has_legacy_variants),
+          String(item.is_legacy_only),
+          item.removal_version ?? "",
+          item.source,
+        ],
+      });
+    }
+
+    for (const edition of frozenEditions) {
+      statements.push({
         sql: `
-          DELETE FROM profile_collection_review
+          INSERT INTO early_access_unique_variant_editions (
+            variant_id,
+            edition,
+            availability,
+            source,
+            checked_at
+          )
+          VALUES (?, ?, ?, ?, ?)
         `,
-      },
-      {
-        sql: `
-          DELETE FROM league_rollover_changes
-        `,
-      },
-      {
-        sql: `
-          DELETE FROM league_rollovers
-        `,
-      },
-      {
-        sql: `
-          DELETE FROM collection_profiles
-        `,
-      },
-    ];
+        params: [
+          edition.variant_id,
+          edition.edition,
+          edition.availability,
+          edition.source,
+          String(edition.checked_at),
+        ],
+      });
+    }
+  }
+}
 
   for (
     const profile of
@@ -1514,6 +1901,7 @@ if (parsed.era !== "early-access") {
     }
   }
 
+  if (!earlyAccessOnly) {
   statements.push(
     {
       sql: `
@@ -1589,6 +1977,7 @@ if (parsed.era !== "early-access") {
       `,
     },
   );
+}
 
   await invoke(
     "execute_sqlite_transaction",
