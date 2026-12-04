@@ -9049,6 +9049,7 @@ setAppError("");
   setSourceFile(result.fileName);
   setSourceImportMode(null);
   setDiscoveryNotices([]);
+  setImportMatchSummary(null);
 }
     setPendingSnapshotRestore(null);
     setBackupSetupOpen(false);

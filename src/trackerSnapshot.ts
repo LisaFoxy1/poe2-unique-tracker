@@ -1498,10 +1498,10 @@ if (earlyAccessOnly && parsed.version === 1) {
   `);
 
   if (tables.length !== 2) {
-    throw new Error(
-      "This older snapshot requires an existing Early Access catalogue. No collections were changed.",
-    );
-  }
+  throw new Error(
+    "This version 1 snapshot does not contain the historical catalogue information required for Early Access restoration. Restore a version 2 snapshot containing an Early Access catalogue first. No collections were changed.",
+  );
+}
 
   frozenCatalogue =
     await db.select<SnapshotCatalogueItem[]>(`
@@ -1947,6 +1947,33 @@ if (targetEra === "full-release") {
   }
 
   if (!earlyAccessOnly) {
+  const existingImportTables = await db.select<
+    { name: string }[]
+  >(`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table'
+      AND name IN (
+        'import_reconciliation',
+        'import_manual_resolutions'
+      )
+  `);
+
+  statements.push(
+    {
+      sql: "DELETE FROM imported_collection",
+    },
+    {
+      sql: "DELETE FROM unique_tracking",
+    },
+    {
+      sql: "DELETE FROM collection_review",
+    },
+    ...existingImportTables.map((table) => ({
+      sql: `DELETE FROM ${table.name}`,
+    })),
+  );
+
   statements.push(
     {
       sql: `
