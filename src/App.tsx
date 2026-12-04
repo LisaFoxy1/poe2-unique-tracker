@@ -46,6 +46,7 @@ import ImportReviewModal from "./ImportReviewModal";
 import AppUpdater from "./AppUpdater";
 import {
   chooseTrackerSnapshot,
+  confirmTrackerSnapshotEra,
   createTrackerBackup,
   exportTrackerSnapshot,
   restoreTrackerSnapshot,
@@ -8790,6 +8791,40 @@ setActiveProfileId(
   }
 }
 
+async function handleConfirmSnapshotEra(
+  era: "early-access" | "full-release",
+) {
+  if (
+    !database ||
+    !pendingSnapshotRestore ||
+    snapshotBusy
+  ) {
+    return;
+  }
+
+  try {
+    setSnapshotBusy(true);
+    setSnapshotRestoreError("");
+
+    const updatedPreview =
+      await confirmTrackerSnapshotEra(
+        database,
+        pendingSnapshotRestore,
+        era,
+      );
+
+    setPendingSnapshotRestore(updatedPreview);
+  } catch (error) {
+    setSnapshotRestoreError(
+      error instanceof Error
+        ? error.message
+        : String(error),
+    );
+  } finally {
+    setSnapshotBusy(false);
+  }
+}
+
 async function handleChooseTrackerSnapshot() {
   if (!database || snapshotBusy) {
     return;
@@ -9043,7 +9078,9 @@ setAppError("");
 async function beginTrackerSnapshotRestore() {
   if (
     !pendingSnapshotRestore ||
-    snapshotBusy
+    snapshotBusy ||
+    pendingSnapshotRestore.restoreMode ===
+      "unknown"
   ) {
     return;
   }
@@ -10709,13 +10746,22 @@ editionSources={
         </span>
 
         <h2>
-          Replace the entire tracker?
-        </h2>
+  {pendingSnapshotRestore.restoreMode === "unknown"
+    ? "Collection era unknown"
+    : pendingSnapshotRestore.restoreMode ===
+        "early-access-only"
+      ? "Restore Early Access collections?"
+      : "Replace the entire tracker?"}
+</h2>
 
-        <p>
-          This snapshot will replace every current
-          collection on this computer.
-        </p>
+<p>
+  {pendingSnapshotRestore.restoreMode === "unknown"
+    ? "The tracker cannot automatically determine which era this snapshot belongs to."
+    : pendingSnapshotRestore.restoreMode ===
+        "early-access-only"
+      ? "Restore historical collections without affecting full-release ownership."
+      : "This snapshot will replace every current collection on this computer."}
+</p>
       </div>
 
       <div className="catalogue-update-stats">
@@ -10763,6 +10809,76 @@ editionSources={
           )
           .join(", ")}
       </p>
+
+      {pendingSnapshotRestore.era === "unknown" && (
+  <div
+    style={{
+      margin: "14px 26px",
+      display: "grid",
+      gap: 10,
+    }}
+  >
+    <p className="settings-help">
+      This snapshot was created using an older
+      tracker format. It may contain Early Access,
+      full-release, or mixed ownership data.
+      Choose its era carefully.
+    </p>
+
+    <button
+      type="button"
+      className="catalogue-update-secondary"
+      disabled={snapshotBusy}
+      onClick={() =>
+        void handleConfirmSnapshotEra(
+          "early-access",
+        )
+      }
+    >
+      {pendingSnapshotRestore.confirmedEra ===
+      "early-access"
+        ? "✓ Treat as Early Access"
+        : "Treat as Early Access"}
+    </button>
+
+    <button
+      type="button"
+      className="catalogue-update-secondary"
+      disabled={
+        snapshotBusy ||
+        pendingSnapshotRestore.targetEra ===
+          "early-access"
+      }
+      onClick={() =>
+        void handleConfirmSnapshotEra(
+          "full-release",
+        )
+      }
+    >
+      {pendingSnapshotRestore.confirmedEra ===
+      "full-release"
+        ? "✓ Treat as Full Release"
+        : "Treat as Full Release"}
+    </button>
+
+    {pendingSnapshotRestore.confirmedEra ===
+      "full-release" && (
+      <p className="settings-help">
+        Warning: restoring this snapshot as full
+        release will replace all existing collections,
+        including saved Early Access collections.
+      </p>
+    )}
+
+    {pendingSnapshotRestore.targetEra ===
+      "early-access" && (
+      <p className="settings-help">
+        Full-release restoration becomes available
+        after the Early Access transition.
+      </p>
+    )}
+  </div>
+)}
 
       <p className="catalogue-update-note">
   {pendingSnapshotRestore.restoreMode ===
@@ -10814,17 +10930,27 @@ editionSources={
         </button>
 
         <button
-          type="button"
-          className="catalogue-update-primary"
-          disabled={snapshotBusy}
-          onClick={() =>
-  void beginTrackerSnapshotRestore()
-}
-        >
-          {snapshotBusy
-            ? "Restoring..."
-            : "Restore Entire Tracker"}
-        </button>
+  type="button"
+  className="catalogue-update-primary"
+  disabled={
+    snapshotBusy ||
+    pendingSnapshotRestore.restoreMode ===
+      "unknown"
+  }
+  onClick={() =>
+    void beginTrackerSnapshotRestore()
+  }
+>
+  {snapshotBusy
+    ? "Restoring..."
+    : pendingSnapshotRestore.restoreMode ===
+        "unknown"
+      ? "Choose Collection Era"
+      : pendingSnapshotRestore.restoreMode ===
+          "early-access-only"
+        ? "Restore Early Access"
+        : "Restore Entire Tracker"}
+</button>
       </div>
     </section>
   </div>

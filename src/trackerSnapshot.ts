@@ -104,7 +104,9 @@ type ParsedSnapshot = {
 export type TrackerSnapshotPreview = {
   restoreMode: SnapshotRestoreMode;
   version: number;
-era: DetectedSnapshotEra;
+  era: DetectedSnapshotEra;
+  confirmedEra: SnapshotEra | null;
+  targetEra: SnapshotEra;
   fileName: string;
   path: string;
   exportedAt: string;
@@ -1330,6 +1332,46 @@ export async function createTrackerBackup(
   };
 }
 
+function buildSnapshotPreview(
+  source: ParsedSnapshot,
+  targetEra: SnapshotEra,
+  confirmedEra: SnapshotEra | null = null,
+): TrackerSnapshotPreview {
+  const effectiveEra =
+    source.era === "unknown"
+      ? confirmedEra ?? "unknown"
+      : source.era;
+
+  const restoreMode = getSnapshotRestoreMode(
+    effectiveEra,
+    targetEra,
+  );
+
+  const parsed =
+    restoreMode === "early-access-only"
+      ? convertEarlyAccessSnapshot(source)
+      : source;
+
+  return {
+    restoreMode,
+    version: source.version,
+    era: source.era,
+    confirmedEra,
+    targetEra,
+    fileName: parsed.fileName,
+    path: parsed.path,
+    exportedAt: parsed.exportedAt,
+    activeProfileId: parsed.activeProfileId,
+    collectionRows: parsed.collection.length,
+    profiles: parsed.profiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      kind: profile.kind,
+      isArchived: profile.isArchived,
+    })),
+  };
+}
+
 export async function chooseTrackerSnapshot(
   db: Database,
 ): Promise<TrackerSnapshotPreview | null> {
@@ -1355,40 +1397,36 @@ export async function chooseTrackerSnapshot(
 
   const source = await parseSnapshotFile(selected);
 
-const restoreMode = getSnapshotRestoreMode(
-  source.era,
+return buildSnapshotPreview(
+  source,
   await getCollectionEra(db),
 );
+}
 
-const parsed =
-  restoreMode === "early-access-only"
-    ? convertEarlyAccessSnapshot(source)
-    : source;
+export async function confirmTrackerSnapshotEra(
+  db: Database,
+  preview: TrackerSnapshotPreview,
+  selectedEra: SnapshotEra,
+): Promise<TrackerSnapshotPreview> {
+  const source = await parseSnapshotFile(
+    preview.path,
+  );
 
- return {
-  restoreMode,
-  version: parsed.version,
-  era: parsed.era,
-  fileName:
-    parsed.fileName,
-    path: parsed.path,
-    exportedAt:
-      parsed.exportedAt,
-    activeProfileId:
-      parsed.activeProfileId,
-    collectionRows:
-      parsed.collection.length,
-    profiles:
-      parsed.profiles.map(
-        (profile) => ({
-          id: profile.id,
-          name: profile.name,
-          kind: profile.kind,
-          isArchived:
-            profile.isArchived,
-        }),
-      ),
-  };
+  if (
+    source.era !== "unknown" ||
+    source.version !== preview.version ||
+    source.exportedAt !== preview.exportedAt
+  ) {
+    throw new Error(
+      "The snapshot has changed. Please select it again.",
+    );
+  }
+
+  return buildSnapshotPreview(
+    source,
+    await getCollectionEra(db),
+    selectedEra,
+  );
 }
 
 export async function restoreTrackerSnapshot(
@@ -1398,14 +1436,21 @@ export async function restoreTrackerSnapshot(
   const source = await parseSnapshotFile(preview.path);
 const targetEra = await getCollectionEra(db);
 
+const effectiveEra =
+  source.era === "unknown"
+    ? preview.confirmedEra ?? "unknown"
+    : source.era;
+
 const restoreMode = getSnapshotRestoreMode(
-  source.era,
+  effectiveEra,
   targetEra,
 );
 
 if (
   source.era !== preview.era ||
   source.version !== preview.version ||
+  source.exportedAt !== preview.exportedAt ||
+  targetEra !== preview.targetEra ||
   restoreMode !== preview.restoreMode
 ) {
   throw new Error(
