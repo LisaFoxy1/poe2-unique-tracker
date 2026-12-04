@@ -1861,6 +1861,7 @@ type OverlayProfileState = {
   name: string;
   flags: TrackingFlag[];
   reviewed: boolean;
+  isLegacyOnly: boolean;
 };
 
 type OverlayPayload = {
@@ -2244,21 +2245,49 @@ const ownedProfiles =
 const statusHeading =
   "COLLECTION STATUS";
 
+function formatProfileStatus(
+  label: string,
+  profiles: OverlayProfileState[],
+) {
+  return profiles.length > 0
+    ? `${label} ${profiles
+        .map((profile) => profile.name)
+        .join(", ")}`
+    : null;
+}
+
 const statusValue =
   wornProfiles.length === 0 &&
   ownedProfiles.length === 0
     ? "Unowned"
     : [
-        wornProfiles.length > 0
-          ? `Currently worn in ${wornProfiles
-              .map((profile) => profile.name)
-              .join(", ")}`
-          : null,
-        ownedProfiles.length > 0
-          ? `Owned in ${ownedProfiles
-              .map((profile) => profile.name)
-              .join(", ")}`
-          : null,
+        formatProfileStatus(
+          "Currently worn in",
+          wornProfiles.filter(
+            (profile) => !profile.isLegacyOnly,
+          ),
+        ),
+
+        formatProfileStatus(
+          "Wearing Legacy in",
+          wornProfiles.filter(
+            (profile) => profile.isLegacyOnly,
+          ),
+        ),
+
+        formatProfileStatus(
+          "Owned in",
+          ownedProfiles.filter(
+            (profile) => !profile.isLegacyOnly,
+          ),
+        ),
+
+        formatProfileStatus(
+          "Owned Legacy in",
+          ownedProfiles.filter(
+            (profile) => profile.isLegacyOnly,
+          ),
+        ),
       ]
         .filter(
           (value): value is string =>
@@ -2354,10 +2383,12 @@ const hasUncertainEdition =
           trackingProfileName:
             profile.name,
           trackingFlags: [
-            ...profile.flags,
-          ],
-          trackingReviewed:
-            profile.reviewed,
+  ...profile.flags,
+],
+trackingReviewed:
+  profile.reviewed,
+isLegacyOnly:
+  profile.isLegacyOnly,
         }
       : current,
   );
@@ -6587,16 +6618,18 @@ async function showOverlayLoading(
     {
       id: string;
       name: string;
+      kind: string;
       flag: string | null;
       reviewed: number;
     }[]
   >(
     `
       SELECT
-        profiles.id,
-        profiles.name,
-        tracking.flag,
-        COALESCE(review.reviewed, 0) AS reviewed
+  profiles.id,
+  profiles.name,
+  profiles.kind,
+  tracking.flag,
+  COALESCE(review.reviewed, 0) AS reviewed
       FROM collection_profiles profiles
       LEFT JOIN profile_unique_tracking tracking
         ON
@@ -6631,6 +6664,35 @@ AND (
     ],
   );
 
+  const liveVariantRows = await database.select<
+  { is_legacy_only: number }[]
+>(
+  `
+    SELECT is_legacy_only
+    FROM unique_variants
+    WHERE id = ?
+  `,
+  [localEntry.id],
+);
+
+const earlyAccessVariantRows =
+  profileStateRows.some(
+    (row) => row.kind === "early-access",
+  )
+    ? await database.select<
+        { is_legacy_only: number }[]
+      >(
+        `
+          SELECT is_legacy_only
+          FROM early_access_unique_variants
+          WHERE id = ?
+        `,
+        [localEntry.id],
+      )
+    : [];
+
+    
+
 const profileStatesById =
   new Map<
     string,
@@ -6638,16 +6700,29 @@ const profileStatesById =
   >();
 
 for (const row of profileStateRows) {
+  const catalogueVariant =
+    row.kind === "early-access"
+      ? earlyAccessVariantRows[0]
+      : liveVariantRows[0];
+
+  // Do not offer collections whose catalogue
+  // does not contain this unique.
+  if (!catalogueVariant) {
+    continue;
+  }
+
   let profileState =
     profileStatesById.get(row.id);
 
   if (!profileState) {
     profileState = {
-  id: row.id,
-  name: row.name,
-  flags: [],
-  reviewed: row.reviewed === 1,
-};
+      id: row.id,
+      name: row.name,
+      flags: [],
+      reviewed: row.reviewed === 1,
+      isLegacyOnly:
+        catalogueVariant.is_legacy_only === 1,
+    };
 
     profileStatesById.set(
       row.id,
