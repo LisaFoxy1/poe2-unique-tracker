@@ -28,7 +28,11 @@ use windows_sys::Win32::{
     System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
-    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    UI::WindowsAndMessaging::{
+        GetForegroundWindow,
+        GetWindowThreadProcessId,
+        GetWindowTextW,
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +116,56 @@ fn get_foreground_process_name() -> Result<String, String> {
 #[tauri::command]
 fn get_foreground_process_name() -> Result<String, String> {
     Ok(String::new())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn is_poe2_foreground() -> Result<bool, String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+
+        if hwnd.is_null() {
+            return Ok(false);
+        }
+
+        let process_name =
+            get_foreground_process_name()?.to_lowercase();
+
+        if !process_name.starts_with("pathofexile")
+            || !process_name.ends_with(".exe")
+        {
+            return Ok(false);
+        }
+
+        let mut buffer = vec![0u16; 512];
+
+        let length = GetWindowTextW(
+            hwnd,
+            buffer.as_mut_ptr(),
+            buffer.len() as i32,
+        );
+
+        if length <= 0 {
+            return Ok(false);
+        }
+
+        let title = String::from_utf16_lossy(
+            &buffer[..length as usize],
+        );
+
+        Ok(
+            hwnd == GetForegroundWindow()
+                && title.trim().eq_ignore_ascii_case(
+                    "Path of Exile 2",
+                )
+        )
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn is_poe2_foreground() -> Result<bool, String> {
+    Ok(false)
 }
 
 #[tauri::command]
@@ -323,15 +377,10 @@ pub fn run() {
         );
     }
 })
-.plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_sql::Builder::new().build())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
+.invoke_handler(tauri::generate_handler![
     send_ctrl_c,
     get_foreground_process_name,
+    is_poe2_foreground,
     execute_sqlite_transaction,
     write_tracker_backup
 ])

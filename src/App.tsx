@@ -6783,13 +6783,33 @@ return;
 
   }
 
-  async function identifyHoveredItemFromHotkey() {
-    if (!database || hotkeyBusy) {
-      return;
-    }
+  async function isPoe2Foreground(): Promise<boolean> {
+  try {
+    return await invoke<boolean>(
+      "is_poe2_foreground",
+    );
+  } catch (error) {
+    console.warn(
+      "Could not detect the active game window:",
+      error,
+    );
 
-    setHotkeyBusy(true);
-    setHotkeyMessage("Copying hovered Path of Exile 2 item...");
+    return false;
+  }
+}
+
+  async function identifyHoveredItemFromHotkey() {
+  if (!database || hotkeyBusy) {
+    return;
+  }
+
+  // Ignore lookup requests outside Path of Exile 2.
+  if (!(await isPoe2Foreground())) {
+    return;
+  }
+
+  setHotkeyBusy(true);
+  setHotkeyMessage("Copying hovered Path of Exile 2 item...");
 
     let previousClipboard = "";
     let capturedCursor: {
@@ -6816,16 +6836,28 @@ try {
       }
 
       const sentinel =
-        `__POE_COLLECTOR_WAITING_${Date.now()}__`;
+  `__POE_COLLECTOR_WAITING_${Date.now()}__`;
 
-      await writeText(sentinel);
+// Check again before modifying the clipboard.
+if (!(await isPoe2Foreground())) {
+  return;
+}
 
-      // The shortcut callback fires on release. Give Windows a brief moment
-      // to finish releasing the physical Ctrl/Shift keys before we inject
-      // the ordinary Ctrl+C that Path of Exile 2 understands.
-      await wait(35);
+await writeText(sentinel);
 
-      await invoke("send_ctrl_c");
+// Give Windows time to release the shortcut keys.
+await wait(35);
+
+// Cancel if the player switched windows.
+if (!(await isPoe2Foreground())) {
+  if ((await readText()) === sentinel) {
+    await writeText(previousClipboard);
+  }
+
+  return;
+}
+
+await invoke("send_ctrl_c");
 
       let clipboardText = sentinel;
 
