@@ -4877,35 +4877,11 @@ const isLegacyOnly =
       );
 
       /*
-       * New entries get their own player-facing discovery popup.
-       * Keep the older generic catalogue-update popup for metadata
-       * changes that do not add a new tracker entry.
-       */
-      if (
-        result.hasVisibleChanges &&
-        pendingLeagueDetections.length ===
-          0 &&
-        newlyDiscoveredItems.length ===
-          0
-      ) {
-        setCatalogueUpdate({
-          revision:
-            result.revision,
-          label:
-            result.label,
-          newFamilies:
-            result.newFamilies,
-          newVariants:
-            result.newVariants,
-          dropDisabled:
-            result.dropDisabled,
-          updatedEntries:
-            result.updatedEntries,
-        });
-        setCatalogueUpdateOpen(
-          true,
-        );
-      }
+ * Catalogue metadata changes are synchronized silently.
+ * New trackable uniques and variants are announced
+ * separately through discovery notices.
+      */
+
     } catch (error) {
       console.error(
         "Could not update catalogue from PoE 2 Wiki:",
