@@ -386,7 +386,8 @@ await db.execute(
   sql: `DELETE FROM ${table.name}`,
 })),
 
-    // Remove outdated notifications and import metadata.
+    // Remove outdated notifications, import metadata,
+// and the previous catalogue update timestamp.
 {
   sql: `
     DELETE FROM app_meta
@@ -394,7 +395,8 @@ await db.execute(
       'pending_new_league_detections_v1',
       'pending_tracker_discovery_notices_v1',
       'source_file',
-      'source_import_mode'
+      'source_import_mode',
+      'last_catalogue_check_at'
     )
   `,
 },

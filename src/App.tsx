@@ -52,6 +52,7 @@ import {
   restoreTrackerSnapshot,
   type TrackerSnapshotPreview,
 } from "./trackerSnapshot";
+import { FULL_RELEASE_CUTOFF } from "./releaseTransition";
 import "./App.css";
 
 type TrackingFlag =
@@ -294,12 +295,13 @@ const COLOR_CODED_IMPORT_STATUS = {
 
 const STANDARD_PROFILE_ID = "standard";
 
-// Prevent normal league rollovers until the
-// Early Access transition has been implemented.
-const EARLY_ACCESS_TRANSITION_PENDING = true;
+// Determine the collection era when the tracker starts.
+const FULL_RELEASE_MIGRATION_ENABLED =
+  Date.now() >= FULL_RELEASE_CUTOFF;
 
-// Enable only when the full-release migration is ready.
-const FULL_RELEASE_MIGRATION_ENABLED = false;
+// Normal league rollovers resume after the transition.
+const EARLY_ACCESS_TRANSITION_PENDING =
+  !FULL_RELEASE_MIGRATION_ENABLED;
 
 const CURRENT_LEAGUE_PROFILE_ID = "current-league";
 
@@ -1476,7 +1478,16 @@ function isExcludedLeagueKey(
       .replace(/[^a-z0-9]+/g, " ")
       .trim();
 
+  const isEarlyAccessLeague =
+    FULL_RELEASE_MIGRATION_ENABLED &&
+    (
+      /\bearly access\b/.test(normalized) ||
+      normalized === "runes of aldur" ||
+      normalized === "forbidden rites"
+    );
+
   return (
+    isEarlyAccessLeague ||
     normalized === "standard" ||
     normalized === "hardcore" ||
     normalized === "ruthless" ||
@@ -1764,7 +1775,7 @@ const earlyAccessPreference = await db.select<
 `);
 
 const showEarlyAccess =
-  earlyAccessPreference[0]?.value !== "false";
+  earlyAccessPreference[0]?.value === "true";
 
 const activeProfileId = profiles.some(
   (profile) =>
@@ -2973,7 +2984,7 @@ const [appVersion, setAppVersion] = useState("");
   const [showLegacyVariants, setShowLegacyVariants] =
     useState(true);
   const [showEarlyAccessCollections, setShowEarlyAccessCollections] =
-    useState(true);
+  useState(false);
 
   const [catalogueUpdate, setCatalogueUpdate] =
     useState<CatalogueUpdateSummary | null>(null);
@@ -3181,11 +3192,17 @@ useEffect(() => {
 }, []);
 
 async function initializeLiveLeagues(
-    db: Database,
-    profiles: CollectionProfile[],
-  ) {
-    const newlyDetectedLeagues:
-      PendingLeagueDetection[] = [];
+  db: Database,
+  profiles: CollectionProfile[],
+) {
+  // Do not create full-release league profiles
+  // before the Early Access transition.
+  if (!FULL_RELEASE_MIGRATION_ENABLED) {
+    return profiles;
+  }
+
+  const newlyDetectedLeagues:
+    PendingLeagueDetection[] = [];
 
     try {
       const detectedLeagues =
@@ -4596,13 +4613,20 @@ const isLegacyOnly =
   }
 
   async function runCatalogueCheck(
-    db: Database,
-    force = false,
-    profileId = activeProfileId,
-  ) {
-    if (catalogueChecking) {
-      return;
-    }
+  db: Database,
+  force = false,
+  profileId = activeProfileId,
+) {
+  if (!FULL_RELEASE_MIGRATION_ENABLED) {
+    setCatalogueCheckMessage(
+      "Catalogue updates are temporarily paused until the full release.",
+    );
+    return;
+  }
+
+  if (catalogueChecking) {
+    return;
+  }
 
     try {
       const pendingLeagueDetections =
@@ -5632,6 +5656,63 @@ useEffect(() => {
   }, [database, activeProfileId, visibleCollectionProfiles]);
 
   useEffect(() => {
+  if (
+    FULL_RELEASE_MIGRATION_ENABLED ||
+    !databaseReady ||
+    import.meta.env.DEV
+  ) {
+    return;
+  }
+
+  let restarting = false;
+
+  async function checkFullReleaseTransition() {
+    if (
+      restarting ||
+      Date.now() < FULL_RELEASE_CUTOFF ||
+      isImporting ||
+      snapshotBusy ||
+      catalogueChecking ||
+      hotkeyBusy
+    ) {
+      return;
+    }
+
+    restarting = true;
+
+    try {
+      await invoke("restart_tracker_for_release");
+    } catch (error) {
+      restarting = false;
+
+      console.error(
+        "Could not restart for the full release:",
+        error,
+      );
+    }
+  }
+
+  const timer = window.setInterval(
+    () => {
+      void checkFullReleaseTransition();
+    },
+    5000,
+  );
+
+  void checkFullReleaseTransition();
+
+  return () => {
+    window.clearInterval(timer);
+  };
+}, [
+  databaseReady,
+  isImporting,
+  snapshotBusy,
+  catalogueChecking,
+  hotkeyBusy,
+]);
+
+  useEffect(() => {
     async function initializeDatabase() {
       try {
         const db = await Database.load(
@@ -5986,11 +6067,9 @@ const savedBackupFolder =
           );
         }
 
-        if (savedShowEarlyAccessCollections.length > 0) {
-  setShowEarlyAccessCollections(
-    savedShowEarlyAccessCollections[0].value !== "false",
-  );
-}
+        setShowEarlyAccessCollections(
+  savedShowEarlyAccessCollections[0]?.value === "true",
+);
 
         const savedBackupModeValue =
   savedBackupMode[0]?.value;
@@ -6651,8 +6730,8 @@ AND (
       FROM app_meta
       WHERE key = 'show_early_access_collections'
     ),
-    'true'
-  ) <> 'false'
+    'false'
+  ) = 'true'
 )
       ORDER BY
         profiles.sort_order ASC,
@@ -6800,6 +6879,16 @@ return;
 
   async function identifyHoveredItemFromHotkey() {
   if (!database || hotkeyBusy) {
+    return;
+  }
+
+  if (
+    !FULL_RELEASE_MIGRATION_ENABLED &&
+    Date.now() >= FULL_RELEASE_CUTOFF
+  ) {
+    setHotkeyMessage(
+      "Restarting the tracker is required for the full release.",
+    );
     return;
   }
 

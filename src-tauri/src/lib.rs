@@ -169,6 +169,11 @@ fn is_poe2_foreground() -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn restart_tracker_for_release(app: tauri::AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
 async fn execute_sqlite_transaction(
     app: tauri::AppHandle,
     statements: Vec<SqliteTransactionStatement>,
@@ -387,6 +392,7 @@ pub fn run() {
     send_ctrl_c,
     get_foreground_process_name,
     is_poe2_foreground,
+    restart_tracker_for_release,
     execute_sqlite_transaction,
     write_tracker_backup
 ])

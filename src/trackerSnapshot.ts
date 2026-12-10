@@ -5,6 +5,7 @@ import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import Database from "@tauri-apps/plugin-sql";
 import { read, utils, write } from "xlsx";
 import { isCanonicalCatalogueReady } from "./catalogueSync";
+import { FULL_RELEASE_CUTOFF } from "./releaseTransition";
 
 const SNAPSHOT_FORMAT = "PoE 2 Unique Tracker Snapshot";
 const SNAPSHOT_VERSION = 2;
@@ -18,12 +19,6 @@ type SnapshotRestoreMode =
 
 const EARLY_ACCESS_STANDARD_ID =
   "early-access-standard";
-
-// Conservative cutoff for old-format snapshots.
-// Replace with the confirmed launch timestamp before release.
-const FULL_RELEASE_CUTOFF = Date.parse(
-  "2026-12-11T00:00:00+01:00",
-);
 
 const STANDARD_PROFILE_ID = "standard";
 
