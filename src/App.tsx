@@ -45,6 +45,7 @@ import {
 } from "./poeItemParser";
 import ImportReviewModal from "./ImportReviewModal";
 import AppUpdater from "./AppUpdater";
+import UniqueDetails from "./UniqueDetails";
 import {
   chooseTrackerSnapshot,
   confirmTrackerSnapshotEra,
@@ -2955,6 +2956,45 @@ const vestigialUncertain =
 
 function MainApp() {
   const [uniques, setUniques] = useState<UniqueEntry[]>([]);
+  const [selectedUniqueId, setSelectedUniqueId] =
+  useState<string | null>(null);
+
+const uniqueTableRef = useRef<HTMLDivElement | null>(null);
+
+const detailsReturnScrollRef = useRef<{
+  pageY: number;
+  tableY: number;
+} | null>(null);
+
+const selectedUnique = uniques.find(
+  (unique) => unique.id === selectedUniqueId,
+);
+
+function openUniqueDetails(uniqueId: string) {
+  detailsReturnScrollRef.current = {
+    pageY: window.scrollY,
+    tableY: uniqueTableRef.current?.scrollTop ?? 0,
+  };
+
+  setSelectedUniqueId(uniqueId);
+}
+
+useEffect(() => {
+  if (selectedUniqueId !== null) {
+    window.scrollTo(0, 0);
+  } else if (detailsReturnScrollRef.current !== null) {
+    const savedPosition = detailsReturnScrollRef.current;
+
+    if (uniqueTableRef.current) {
+      uniqueTableRef.current.scrollTop =
+        savedPosition.tableY;
+    }
+
+    window.scrollTo(0, savedPosition.pageY);
+
+    detailsReturnScrollRef.current = null;
+  }
+}, [selectedUniqueId]);
   const [sourceFile, setSourceFile] = useState("");
   const [sourceImportMode, setSourceImportMode] =
     useState<ImportMode | null>(null);
@@ -9668,7 +9708,25 @@ async function createBackupAndRestoreFromPrompt() {
         </button>
       </header>
 
-      <section className="collection-card">
+      {selectedUnique ? (
+  <UniqueDetails
+    key={selectedUnique.id}
+    unique={selectedUnique}
+    collectionName={activeProfile?.name ?? "Standard"}
+    collectionStatus={
+      !selectedUnique.reviewed
+        ? "Unreviewed"
+        : isUniqueMissing(selectedUnique)
+          ? "Missing"
+          : selectedUnique.flags
+              .map((flag) => STATUS_LABELS[flag])
+              .join(", ")
+    }
+    onBack={() => setSelectedUniqueId(null)}
+  />
+) : (
+  <>
+    <section className="collection-card">
         <div className="collection-info">
           <span className="label">Active Collection</span>
 
@@ -9973,7 +10031,7 @@ async function createBackupAndRestoreFromPrompt() {
               </span>
             </div>
 
-            <div className="unique-table">
+            <div className="unique-table" ref={uniqueTableRef}>
               {displayedUniques.length === 0 ? (
                 <div className="no-results">
                   No uniques match your current filters.
@@ -9990,7 +10048,13 @@ async function createBackupAndRestoreFromPrompt() {
                     <div className="unique-row" key={unique.id}>
                       <span className="unique-name-cell">
                         <span className="unique-name-stack">
-                          <span className="unique-name">{unique.name}</span>
+                          <button
+  type="button"
+  className="unique-name unique-name-link"
+  onClick={() => openUniqueDetails(unique.id)}
+>
+  {unique.name}
+</button>
                           {(unique.baseType || unique.variantLabel) && (
                             <span className="unique-variant-meta">
                               {[unique.baseType, unique.variantLabel]
@@ -10051,7 +10115,13 @@ editionSources={
                       >
                         <span className="unique-name-cell">
                           <span className="unique-name-stack">
-                            <span className="unique-name">{unique.name}</span>
+                            <button
+  type="button"
+  className="unique-name unique-name-link"
+  onClick={() => openUniqueDetails(unique.id)}
+>
+  {unique.name}
+</button>
                             {(unique.baseType || unique.variantLabel) && (
                               <span className="unique-variant-meta">
                                 {[unique.baseType, unique.variantLabel]
@@ -10109,6 +10179,8 @@ editionSources={
         </>
       )}
 
+  </>
+)}
       {rolloverPreviewOpen &&
   rolloverPreview && (
     <div className="catalogue-update-overlay">
