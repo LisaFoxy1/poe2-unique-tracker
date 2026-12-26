@@ -43,7 +43,10 @@
     }
   },
   "plugins": {
-    "updater": {
+  "http": {
+    "scopeRedirects": true
+  },
+  "updater": {
       "endpoints": [
         "https://github.com/LisaFoxy1/poe2-unique-tracker/releases/latest/download/latest.json"
       ],

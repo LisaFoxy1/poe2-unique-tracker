@@ -14,14 +14,14 @@
     "sql:allow-execute",
     "fs:allow-read-file",
     "fs:allow-write-file",
-    {
+  {
   "identifier": "http:default",
   "allow": [
     {
-      "url": "https://www.poe2wiki.net/**"
+      "url": "https://www.poe2wiki.net/w/api.php"
     },
     {
-      "url": "https://www.pathofexile.com/**"
+      "url": "https://www.poe2wiki.net/images/**"
     }
   ]
 },
