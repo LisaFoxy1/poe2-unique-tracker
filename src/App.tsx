@@ -47,6 +47,7 @@ import ImportReviewModal from "./ImportReviewModal";
 import AppUpdater from "./AppUpdater";
 import UniqueDetails from "./UniqueDetails";
 import { fetchChallengeLeagueSchedule } from "./leagueSchedule";
+import { recoverWikiIdentityChanges } from "./catalogueIdentity";
 import {
   chooseTrackerSnapshot,
   confirmTrackerSnapshotEra,
@@ -4865,6 +4866,17 @@ const isLegacyOnly =
           db,
         );
 
+        const recoveredIds =
+  await recoverWikiIdentityChanges(
+    db,
+    beforeCatalogue,
+    afterCatalogue
+  );
+
+for (const id of recoveredIds) {
+  beforeIds.add(id);
+}
+
       /*
        * Do not announce the entire catalogue as "new" on the
        * very first canonical sync. On established installs,
@@ -7518,8 +7530,9 @@ setActiveProfileId(
       {
         id: string;
         family_id: string;
-        name: string;
-        item_type: string;
+       name: string;
+base_type: string | null;
+item_type: string;
         variant_label: string | null;
         release_version: string | null;
         is_legacy_only: number;
@@ -7529,7 +7542,8 @@ setActiveProfileId(
         v.id,
         v.family_id,
         v.name,
-        v.item_type,
+v.base_type,
+v.item_type,
         v.variant_label,
         v.release_version,
         v.is_legacy_only
@@ -10186,118 +10200,115 @@ editionSources={
           )}
 
         <div className="catalogue-update-actions">
-          {rolloverPreview.changes.length > 0 && (
-            <button
-              type="button"
-              className="catalogue-update-secondary"
-              onClick={() =>
-                setRolloverChangesExpanded(
-                  (current) => !current,
-                )
-              }
-            >
-              {rolloverChangesExpanded
-                ? "Hide Standard Changes"
-                : "View Standard Changes"}
-            </button>
-          )}
-
-          {(rolloverMode === "pending" ||
-  rolloverMode === "dev-pending" ||
-  rolloverMode === "manual-pending" ||
-  rolloverMode === "manual-confirm") && (
-  <button
-    type="button"
-    className="catalogue-update-secondary"
-    disabled={rolloverApplying}
-    onClick={() => {
-  setRolloverPreviewOpen(false);
-}}
->
-  {rolloverMode === "manual-confirm" ||
-  rolloverMode === "manual-pending"
-    ? "Cancel"
-    : "Not Now"}
-  </button>
-)}
-
-          {(rolloverMode === "pending" ||
-  rolloverMode === "manual-pending" ||
-  rolloverMode === "manual-confirm") ? (
-  <button
-    type="button"
+  {rolloverPreview.changes.length > 0 && (
     <button
-  key={
-    rolloverMode === "manual-confirm"
-      ? "final-merge"
-      : "initial-merge"
-  }
-  type="button"
-  className={
-    rolloverMode === "manual-confirm"
-      ? "catalogue-update-primary rollover-danger"
-      : "catalogue-update-primary"
-  }
-  disabled={
-    rolloverApplying ||
-    (rolloverMode === "manual-confirm" &&
-      !manualConfirmReady)
-  }
-  onClick={() => {
-    if (
-      rolloverMode === "manual-pending" &&
-      manualRolloverStatus !== "ended"
-    ) {
-      setManualConfirmReady(false);
-      setRolloverMode("manual-confirm");
-      setRolloverChangesExpanded(false);
-      return;
-    }
+      type="button"
+      className="catalogue-update-secondary"
+      onClick={() =>
+        setRolloverChangesExpanded(
+          (current) => !current
+        )
+      }
+    >
+      {rolloverChangesExpanded
+        ? "Hide Standard Changes"
+        : "View Standard Changes"}
+    </button>
+  )}
 
-    if (
-      rolloverMode === "manual-confirm" &&
-      !manualConfirmReady
-    ) {
-      return;
-    }
+  {(rolloverMode === "pending" ||
+    rolloverMode === "dev-pending" ||
+    rolloverMode === "manual-pending" ||
+    rolloverMode === "manual-confirm") && (
+    <button
+      type="button"
+      className="catalogue-update-secondary"
+      disabled={rolloverApplying}
+      onClick={() => {
+        setRolloverPreviewOpen(false);
+      }}
+    >
+      {rolloverMode === "manual-confirm" ||
+      rolloverMode === "manual-pending"
+        ? "Cancel"
+        : "Not Now"}
+    </button>
+  )}
 
-    void confirmLeagueRollover();
-  }}
->
-  {rolloverApplying
-    ? "Migrating League..."
-    : rolloverMode === "manual-confirm"
-      ? "Yes, Merge"
-      : "Merge into Standard"}
-</button>
-          ) : rolloverMode ===
-            "dev-pending" ? (
-            <button
-              type="button"
-              className="catalogue-update-primary"
-              disabled={rolloverApplying}
-              onClick={() =>
-                void confirmDevLeagueRollover()
-              }
-            >
-              {rolloverApplying
-                ? "Testing Rollover..."
-                : "Run Rollover Test"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="catalogue-update-primary"
-              onClick={() =>
-                setRolloverPreviewOpen(false)
-              }
-            >
-              {rolloverMode === "dev-complete"
-                ? "Close Test"
-                : "Continue"}
-            </button>
-          )}
-        </div>
+  {(rolloverMode === "pending" ||
+    rolloverMode === "manual-pending" ||
+    rolloverMode === "manual-confirm") ? (
+    <button
+      key={
+        rolloverMode === "manual-confirm"
+          ? "final-merge"
+          : "initial-merge"
+      }
+      type="button"
+      className={
+        rolloverMode === "manual-confirm"
+          ? "catalogue-update-primary rollover-danger"
+          : "catalogue-update-primary"
+      }
+      disabled={
+        rolloverApplying ||
+        (rolloverMode === "manual-confirm" &&
+          !manualConfirmReady)
+      }
+      onClick={() => {
+        if (
+          rolloverMode === "manual-pending" &&
+          manualRolloverStatus !== "ended"
+        ) {
+          setManualConfirmReady(false);
+          setRolloverMode("manual-confirm");
+          setRolloverChangesExpanded(false);
+          return;
+        }
+
+        if (
+          rolloverMode === "manual-confirm" &&
+          !manualConfirmReady
+        ) {
+          return;
+        }
+
+        void confirmLeagueRollover();
+      }}
+    >
+      {rolloverApplying
+        ? "Migrating League..."
+        : rolloverMode === "manual-confirm"
+          ? "Yes, Merge"
+          : "Merge into Standard"}
+    </button>
+  ) : rolloverMode === "dev-pending" ? (
+    <button
+      type="button"
+      className="catalogue-update-primary"
+      disabled={rolloverApplying}
+      onClick={() =>
+        void confirmDevLeagueRollover()
+      }
+    >
+      {rolloverApplying
+        ? "Testing Rollover..."
+        : "Run Rollover Test"}
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="catalogue-update-primary"
+      onClick={() =>
+        setRolloverPreviewOpen(false)
+      }
+    >
+      {rolloverMode === "dev-complete"
+        ? "Close Test"
+        : "Continue"}
+    </button>
+  )}
+</div>
       </section>
     </div>
   )}
