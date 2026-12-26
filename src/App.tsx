@@ -14,7 +14,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   cursorPosition,
-  LogicalPosition,
+  PhysicalPosition,
   monitorFromPoint,
   primaryMonitor,
 } from "@tauri-apps/api/window";
@@ -189,6 +189,8 @@ type LeagueRolloverMode =
   | "dev-pending"
   | "dev-complete"
   | "pending"
+  | "manual-pending"
+  | "manual-confirm"
   | "complete";
 
 type SqliteTransactionStatement = {
@@ -2993,7 +2995,13 @@ const [appVersion, setAppVersion] = useState("");
   const [catalogueChecking, setCatalogueChecking] =
     useState(false);
   const [catalogueCheckMessage, setCatalogueCheckMessage] =
-    useState("Catalogue updates have not been checked yet.");
+    useState("No catalogue check has been run this session.");
+
+const [catalogueDiagnostics, setCatalogueDiagnostics] =
+    useState({
+      revision: "Not available",
+      lastSuccessfulCheck: "Not available",
+    });
 
   const [
     discoveryNotices,
@@ -3110,6 +3118,36 @@ const [rolloverPreviewOpen, setRolloverPreviewOpen] =
 const [rolloverApplying, setRolloverApplying] =
   useState(false);
 
+const [manualRolloverProfileId, setManualRolloverProfileId] =
+  useState("");
+
+const [manualRolloverPreparing, setManualRolloverPreparing] =
+  useState(false);
+
+const [manualRolloverReady, setManualRolloverReady] =
+  useState(false);
+
+const [manualRolloverError, setManualRolloverError] =
+  useState("");
+
+const [manualRolloverStatus, setManualRolloverStatus] =
+  useState<"active" | "ended" | "unknown">("unknown");
+
+const manualRolloverProfiles = collectionProfiles.filter(
+  (profile) =>
+    profile.kind === "challenge" &&
+    !profile.isArchived,
+);
+
+const selectedManualRolloverProfile =
+  manualRolloverProfiles.find(
+    (profile) => profile.id === manualRolloverProfileId,
+  ) ??
+  manualRolloverProfiles.find(
+    (profile) => profile.id === activeProfileId,
+  ) ??
+  manualRolloverProfiles[0];
+
 const [
   rolloverChangesExpanded,
   setRolloverChangesExpanded,
@@ -3171,6 +3209,60 @@ useEffect(() => {
       );
     });
 }, []);
+
+useEffect(() => {
+  if (!database || !settingsOpen || catalogueChecking) {
+    return;
+  }
+
+  let cancelled = false;
+
+  async function loadCatalogueDiagnostics(db: Database) {
+    try {
+      const rows = await db.select<
+        { key: string; value: string }[]
+      >(`
+        SELECT key, value
+        FROM app_meta
+        WHERE key IN (
+          'live_catalogue_revision',
+          'last_catalogue_check_at'
+        )
+      `);
+
+      const revision = rows.find(
+        (row) => row.key === "live_catalogue_revision",
+      )?.value;
+
+      const checkedAt = Number(
+        rows.find(
+          (row) => row.key === "last_catalogue_check_at",
+        )?.value,
+      );
+
+      if (!cancelled) {
+        setCatalogueDiagnostics({
+          revision: revision ?? "Not available",
+          lastSuccessfulCheck:
+            Number.isFinite(checkedAt) && checkedAt > 0
+              ? new Date(checkedAt).toLocaleString()
+              : "Not available",
+        });
+      }
+    } catch (error) {
+      console.error(
+        "Could not read catalogue diagnostics:",
+        error,
+      );
+    }
+  }
+
+  void loadCatalogueDiagnostics(database);
+
+  return () => {
+    cancelled = true;
+  };
+}, [database, settingsOpen, catalogueChecking]);
 
 useEffect(() => {
   let unlistenClose:
@@ -3390,7 +3482,22 @@ async function initializeLiveLeagues(
             ),
         );
 
-      let nextSortOrder = 10;
+      const archivedLeagueRows =
+  await db.select<{ league_key: string }[]>(`
+    SELECT DISTINCT league_key
+    FROM collection_profiles
+    WHERE kind = 'challenge'
+      AND is_archived = 1
+      AND league_key IS NOT NULL
+  `);
+
+for (const archivedLeague of archivedLeagueRows) {
+  representedLeagueKeys.add(
+    archivedLeague.league_key,
+  );
+}
+
+let nextSortOrder = 10;
 
       /*
        * Every newly detected active event/league gets its
@@ -3643,11 +3750,12 @@ async function buildLeagueRolloverPreview(
     >(
       `
         SELECT
-          name,
-          league_key,
-          kind
-        FROM collection_profiles
-        WHERE id = ?
+  name,
+  league_key,
+  kind
+FROM collection_profiles
+WHERE id = ?
+  AND is_archived = 0
       `,
       [profileId],
     );
@@ -3786,11 +3894,12 @@ async function executeLeagueRollover(
     >(
       `
         SELECT
-          name,
-          league_key,
-          kind
-        FROM collection_profiles
-        WHERE id = ?
+  name,
+  league_key,
+  kind
+FROM collection_profiles
+WHERE id = ?
+  AND is_archived = 0
       `,
       [profileId],
     );
@@ -3924,6 +4033,88 @@ async function executeLeagueRollover(
 
   return preview;
 }
+
+async function openManualLeagueRollover(
+  profileId: string,
+) {
+  if (
+    !database ||
+    !manualRolloverReady ||
+    manualRolloverPreparing ||
+    rolloverApplying ||
+    catalogueChecking ||
+    isImporting ||
+    snapshotBusy ||
+    hotkeyBusy
+  ) {
+    return;
+  }
+
+  try {
+    setManualRolloverPreparing(true);
+    setManualRolloverError("");
+
+    const preview = await buildLeagueRolloverPreview(
+      database,
+      profileId,
+      "Standard",
+    );
+
+    const leagueRows = await database.select<
+      { league_key: string | null }[]
+    >(
+      `
+        SELECT league_key
+        FROM collection_profiles
+        WHERE id = ?
+          AND kind = 'challenge'
+          AND is_archived = 0
+      `,
+      [profileId],
+    );
+
+    const leagueKey = leagueRows[0]?.league_key;
+
+    let status: "active" | "ended" | "unknown" =
+      "unknown";
+
+    if (leagueKey) {
+      try {
+        const activeLeagues =
+          await fetchActiveChallengeLeagues();
+
+        if (
+          activeLeagues.some(
+            (league) => league.id === leagueKey,
+          )
+        ) {
+          status = "active";
+        } else if (activeLeagues.length > 0) {
+          status = "ended";
+        }
+      } catch {
+        // If league status cannot be verified,
+        // require additional confirmation.
+      }
+    }
+
+    setManualRolloverStatus(status);
+    setRolloverPreview(preview);
+    setRolloverMode("manual-pending");
+    setRolloverChangesExpanded(false);
+    setSettingsOpen(false);
+    setRolloverPreviewOpen(true);
+  } catch (error) {
+    setManualRolloverError(
+      error instanceof Error
+        ? error.message
+        : String(error),
+    );
+  } finally {
+    setManualRolloverPreparing(false);
+  }
+}
+
 async function previewLeagueRollover() {
   if (!database) {
     return;
@@ -6196,6 +6387,8 @@ void (async () => {
   false,
   profileState.activeProfileId,
 );
+
+setManualRolloverReady(true);
 })();
       } catch (error) {
         console.error(error);
@@ -6540,8 +6733,11 @@ async function showOverlayLoading(
     );
 
     await overlay.setPosition(
-      new LogicalPosition(x, y),
-    );
+  new PhysicalPosition(
+    Math.round(x * monitor.scaleFactor),
+    Math.round(y * monitor.scaleFactor),
+  ),
+);
   }
 
   await emit("poe-overlay-loading");
@@ -9443,7 +9639,14 @@ async function createBackupAndRestoreFromPrompt() {
 
     <header className="app-header">
         <div>
-          <h1>PoE 2 Unique Tracker</h1>
+          <h1>
+  PoE 2 Unique Tracker
+  {appVersion && (
+    <span className="app-version">
+      v{appVersion}
+    </span>
+  )}
+</h1>
           <p className="subtitle">
             Path of Exile 2 Unique Collection Tracker
           </p>
@@ -9906,12 +10109,18 @@ editionSources={
         <div className="catalogue-update-heading">
           <span className="catalogue-update-kicker">
             {rolloverMode === "dev-pending"
-              ? "DEV LEAGUE ROLLOVER TEST"
-              : rolloverMode === "dev-complete"
-                ? "DEV ROLLOVER TEST PASSED"
-                : rolloverMode === "pending"
-                  ? "LEAGUE ENDED"
-                  : "LEAGUE ROLLOVER COMPLETE"}
+  ? "DEV LEAGUE ROLLOVER TEST"
+  : rolloverMode === "dev-complete"
+    ? "DEV ROLLOVER TEST PASSED"
+    : rolloverMode === "manual-pending"
+      ? "MANUAL LEAGUE ROLLOVER"
+      : rolloverMode === "manual-confirm"
+        ? manualRolloverStatus === "active"
+          ? "THIS LEAGUE IS STILL ACTIVE"
+          : "LEAGUE STATUS UNCONFIRMED"
+        : rolloverMode === "pending"
+          ? "LEAGUE ENDED"
+          : "LEAGUE ROLLOVER COMPLETE"}
           </span>
 
           <h2>
@@ -9921,14 +10130,20 @@ editionSources={
           </h2>
 
           <p>
-            {rolloverMode === "dev-pending"
-              ? "Development simulation. This tests archiving one league and merging its tracked collection into Standard, then rolls every database change back."
-              : rolloverMode === "dev-complete"
-                ? "The complete rollover transaction succeeded and was rolled back. No collection data was changed."
-                : rolloverMode === "pending"
-                  ? `${rolloverPreview.oldLeagueName} no longer appears in the active league list. Its tracked collection can now be archived and merged into Standard.`
-                  : `${rolloverPreview.oldLeagueName} has been archived and merged into Standard. Other active league collections were left untouched.`}
-          </p>
+  {rolloverMode === "dev-pending"
+    ? "Development simulation. This tests archiving one league and merging its tracked collection into Standard, then rolls every database change back."
+    : rolloverMode === "dev-complete"
+      ? "The complete rollover transaction succeeded and was rolled back. No collection data was changed."
+      : rolloverMode === "manual-pending"
+        ? `${rolloverPreview.oldLeagueName} will be archived and its collection progress merged into ${rolloverPreview.newLeagueName}. This action cannot be undone.`
+        : rolloverMode === "manual-confirm"
+          ? manualRolloverStatus === "active"
+            ? "This league is still active. Are you sure you want to end your collection early? This action cannot be undone."
+            : "The tracker could not verify whether this league has ended. Are you sure you want to continue? This action cannot be undone."
+          : rolloverMode === "pending"
+            ? `${rolloverPreview.oldLeagueName} no longer appears in the active league list. Its collection can now be archived and merged into Standard. This action cannot be undone.`
+            : `${rolloverPreview.oldLeagueName} has been archived and merged into Standard. Other league collections were left untouched.`}
+</p>
         </div>
 
         <div className="catalogue-update-stats">
@@ -10011,32 +10226,55 @@ editionSources={
           )}
 
           {(rolloverMode === "pending" ||
-            rolloverMode === "dev-pending") && (
-            <button
-              type="button"
-              className="catalogue-update-secondary"
-              disabled={rolloverApplying}
-              onClick={() =>
-                setRolloverPreviewOpen(false)
-              }
-            >
-              Not Now
-            </button>
-          )}
+  rolloverMode === "dev-pending" ||
+  rolloverMode === "manual-pending" ||
+  rolloverMode === "manual-confirm") && (
+  <button
+    type="button"
+    className="catalogue-update-secondary"
+    disabled={rolloverApplying}
+    onClick={() => {
+      if (rolloverMode === "manual-confirm") {
+        setRolloverMode("manual-pending");
+      } else {
+        setRolloverPreviewOpen(false);
+      }
+    }}
+  >
+    {rolloverMode === "manual-confirm"
+      ? "Go Back"
+      : rolloverMode === "manual-pending"
+        ? "Cancel"
+        : "Not Now"}
+  </button>
+)}
 
-          {rolloverMode === "pending" ? (
-            <button
-              type="button"
-              className="catalogue-update-primary"
-              disabled={rolloverApplying}
-              onClick={() =>
-                void confirmLeagueRollover()
-              }
-            >
-              {rolloverApplying
-                ? "Migrating League..."
-                : "Merge into Standard"}
-            </button>
+          {(rolloverMode === "pending" ||
+  rolloverMode === "manual-pending" ||
+  rolloverMode === "manual-confirm") ? (
+  <button
+    type="button"
+    className="catalogue-update-primary"
+    disabled={rolloverApplying}
+    onClick={() => {
+      if (
+        rolloverMode === "manual-pending" &&
+        manualRolloverStatus !== "ended"
+      ) {
+        setRolloverMode("manual-confirm");
+        setRolloverChangesExpanded(false);
+        return;
+      }
+
+      void confirmLeagueRollover();
+    }}
+  >
+    {rolloverApplying
+      ? "Migrating League..."
+      : rolloverMode === "manual-confirm"
+        ? "Yes, Merge"
+        : "Merge into Standard"}
+  </button>
           ) : rolloverMode ===
             "dev-pending" ? (
             <button
@@ -11729,9 +11967,19 @@ editionSources={
                 collection still works normally while offline.
               </p>
 
-              <p className="catalogue-check-status">
-                {catalogueCheckMessage}
-              </p>
+              <div className="catalogue-check-status">
+  <div>
+    Catalogue revision: {catalogueDiagnostics.revision}
+  </div>
+
+  <div>
+    Last successful refresh: {catalogueDiagnostics.lastSuccessfulCheck}
+  </div>
+
+  <div style={{ marginTop: 8 }}>
+    {catalogueCheckMessage}
+  </div>
+</div>
 
               <button
                 type="button"
@@ -11819,6 +12067,72 @@ editionSources={
                   </>
                 )}
             </div>
+
+            <div className="settings-section settings-divider-section">
+  <h3>Manual League Rollover</h3>
+
+  <p className="settings-help">
+    Manually archive a league collection and merge
+    its progress into Standard.
+    This action cannot be undone.
+  </p>
+
+  {manualRolloverProfiles.length > 0 ? (
+    <div style={{ display: "grid", gap: 8 }}>
+      <select
+        className="collection-profile-select"
+        value={selectedManualRolloverProfile?.id ?? ""}
+        disabled={manualRolloverPreparing}
+        onChange={(event) =>
+          setManualRolloverProfileId(event.target.value)
+        }
+      >
+        {manualRolloverProfiles.map((profile) => (
+          <option key={profile.id} value={profile.id}>
+            {profile.name}
+          </option>
+        ))}
+      </select>
+
+      <button
+        type="button"
+        className="reset-settings-button"
+        disabled={
+          !database ||
+          !manualRolloverReady ||
+          manualRolloverPreparing ||
+          rolloverApplying ||
+          catalogueChecking ||
+          isImporting ||
+          snapshotBusy ||
+          hotkeyBusy ||
+          !selectedManualRolloverProfile
+        }
+        onClick={() => {
+          if (selectedManualRolloverProfile) {
+            void openManualLeagueRollover(
+              selectedManualRolloverProfile.id,
+            );
+          }
+        }}
+      >
+        {manualRolloverPreparing
+          ? "Preparing Merge..."
+          : "Manual Merge"}
+      </button>
+    </div>
+  ) : (
+    <p className="settings-help">
+      No unmerged league collections are available.
+    </p>
+  )}
+
+  {manualRolloverError && (
+    <p className="catalogue-check-status">
+      {manualRolloverError}
+    </p>
+  )}
+</div>
 
             {import.meta.env.DEV && (
               <>

@@ -1,6 +1,8 @@
 import Database from "@tauri-apps/plugin-sql";
 import { fetch } from "@tauri-apps/plugin-http";
 
+
+
 export type CatalogueSyncSummary = {
   revision: string;
   label: string;
@@ -11,6 +13,7 @@ export type CatalogueSyncSummary = {
   checkedAt: number;
   remoteItems: number;
   hasVisibleChanges: boolean;
+availabilityChanges: CatalogueAvailabilityChange[];
 };
 
 export type ImportReconciliationSummary = {
@@ -103,7 +106,9 @@ type RemoteUnique = {
   releaseVersion: string | null;
   removalVersion: string | null;
   dropEnabled: number;
-  dropRestricted: number;
+dropRestricted: number;
+reportedDropEnabled: 0 | 1 | null;
+reportedDropRestricted: 0 | 1 | null;
   isReplica: number;
   isInGame: number;
 };
@@ -301,6 +306,30 @@ function slug(value: string) {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "") || "unknown"
   );
+}
+
+function parseReportedBoolean(
+  value: string | undefined,
+): 0 | 1 | null {
+  const normalized = value?.trim().toLowerCase();
+
+  if (
+    normalized === "1" ||
+    normalized === "true" ||
+    normalized === "yes"
+  ) {
+    return 1;
+  }
+
+  if (
+    normalized === "0" ||
+    normalized === "false" ||
+    normalized === "no"
+  ) {
+    return 0;
+  }
+
+  return null;
 }
 
 function parseBool(value: string | undefined, fallback: boolean) {
@@ -795,9 +824,13 @@ async function fetchAllRemoteUniques() {
         removalVersion:
           row.removal_version?.trim() || null,
         dropEnabled:
-          parseBool(row.drop_enabled, true) ? 1 : 0,
-        dropRestricted:
-          parseBool(row.drop_restricted, false) ? 1 : 0,
+  parseBool(row.drop_enabled, true) ? 1 : 0,
+dropRestricted:
+  parseBool(row.drop_restricted, false) ? 1 : 0,
+reportedDropEnabled:
+  parseReportedBoolean(row.drop_enabled),
+reportedDropRestricted:
+  parseReportedBoolean(row.drop_restricted),
         isReplica: name.startsWith("Replica ") ? 1 : 0,
         isInGame:
           parseBool(row.is_in_game, true) ? 1 : 0,
@@ -823,6 +856,107 @@ async function fetchAllRemoteUniques() {
   });
 
   return remote;
+}
+
+type DropAvailabilitySnapshot = Record<
+  string,
+  {
+    enabled: 0 | 1 | null;
+    restricted: 0 | 1 | null;
+  }
+>;
+
+async function checkDropAvailabilityChanges(
+  db: Database,
+  remote: RemoteUnique[],
+): Promise<CatalogueAvailabilityChange[]> {
+  const rows = await db.select<{ value: string }[]>(`
+    SELECT value
+    FROM app_meta
+    WHERE key = 'drop_availability_snapshot_v1'
+  `);
+
+  let previous: DropAvailabilitySnapshot = {};
+
+  try {
+    const saved = JSON.parse(rows[0]?.value ?? "{}");
+
+    if (
+      saved &&
+      typeof saved === "object" &&
+      !Array.isArray(saved)
+    ) {
+      previous = saved;
+    }
+  } catch {
+    // Invalid saved information is treated
+    // as an unavailable comparison baseline.
+  }
+
+  const next: DropAvailabilitySnapshot = {};
+  const changes: CatalogueAvailabilityChange[] = [];
+
+  for (const item of remote) {
+    const old = previous[item.id];
+    const descriptions: string[] = [];
+
+    if (
+      item.reportedDropEnabled !== null &&
+      (old?.enabled === 0 || old?.enabled === 1) &&
+      old.enabled !== item.reportedDropEnabled
+    ) {
+      descriptions.push(
+        item.reportedDropEnabled === 1
+          ? "Now marked as drop-enabled"
+          : "Now marked as drop-disabled",
+      );
+    }
+
+    if (
+      old?.enabled === 1 &&
+      item.reportedDropEnabled === 1 &&
+      item.reportedDropRestricted !== null &&
+      (old.restricted === 0 || old.restricted === 1) &&
+      old.restricted !== item.reportedDropRestricted
+    ) {
+      descriptions.push(
+        item.reportedDropRestricted === 1
+          ? "Now marked as drop-restricted"
+          : "No longer marked as drop-restricted",
+      );
+    }
+
+    next[item.id] = {
+      enabled:
+        item.reportedDropEnabled ??
+        old?.enabled ??
+        null,
+
+      restricted:
+        item.reportedDropRestricted ??
+        old?.restricted ??
+        null,
+    };
+
+    if (descriptions.length > 0) {
+      changes.push({
+        id: item.id,
+        name: item.name,
+        itemType: item.itemType,
+        description: descriptions.join(". "),
+      });
+    }
+  }
+
+  await db.execute(
+    `
+      INSERT OR REPLACE INTO app_meta (key, value)
+      VALUES ('drop_availability_snapshot_v1', ?)
+    `,
+    [JSON.stringify(next)],
+  );
+
+  return changes;
 }
 
 function metadataChanged(
@@ -2104,6 +2238,9 @@ await db.execute(`
     );
   }
 
+  const availabilityChanges =
+  await checkDropAvailabilityChanges(db, remote);
+
   const checkedAt = Date.now();
 
   await db.execute(
@@ -2162,6 +2299,7 @@ await db.execute(`
     updatedEntries,
     checkedAt,
     remoteItems: remote.length,
+    availabilityChanges,
     hasVisibleChanges:
       hasVisibleChanges ||
       firstCanonicalSync,

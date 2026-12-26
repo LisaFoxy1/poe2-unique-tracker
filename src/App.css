@@ -46,6 +46,15 @@ h1 {
   color: #f2d398;
 }
 
+.app-version {
+  margin-left: 12px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #a79d8e;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+
 .subtitle {
   margin: 6px 0 0;
   color: #a79d8e;
