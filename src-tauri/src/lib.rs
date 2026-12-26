@@ -45,6 +45,9 @@ struct SqliteTransactionStatement {
 
 #[tauri::command]
 fn send_ctrl_c() -> Result<(), String> {
+    if !is_poe2_foreground()? {
+    return Err("Path of Exile 2 is not the active window.".to_string());
+}
     let mut enigo = Enigo::new(&Settings::default()).map_err(|error| error.to_string())?;
 
     enigo
@@ -166,6 +169,28 @@ fn is_poe2_foreground() -> Result<bool, String> {
 #[tauri::command]
 fn is_poe2_foreground() -> Result<bool, String> {
     Ok(false)
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn get_clipboard_sequence_number() -> Result<u32, String> {
+    let sequence = unsafe {
+        windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber()
+    };
+
+    if sequence == 0 {
+        return Err(
+            "Could not retrieve clipboard sequence number.".to_string()
+        );
+    }
+
+    Ok(sequence)
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn get_clipboard_sequence_number() -> Result<u32, String> {
+    Err("Clipboard sequence checking is only available on Windows.".to_string())
 }
 
 #[tauri::command]
@@ -392,6 +417,7 @@ pub fn run() {
     send_ctrl_c,
     get_foreground_process_name,
     is_poe2_foreground,
+    get_clipboard_sequence_number,
     restart_tracker_for_release,
     execute_sqlite_transaction,
     write_tracker_backup

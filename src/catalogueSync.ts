@@ -100,6 +100,14 @@ export type CollectibleEdition =
   | "foulborn"
   | "vestigial";
 
+  type DropSourceEvidence = {
+  linkedSources: string | null;
+  requirements: string | null;
+  areas: string | null;
+  monsters: string | null;
+  text: string | null;
+};
+
 type RemoteUnique = {
   externalKey: string;
   id: string;
@@ -114,6 +122,7 @@ type RemoteUnique = {
 dropRestricted: number;
 reportedDropEnabled: 0 | 1 | null;
 reportedDropRestricted: 0 | 1 | null;
+reportedDropSources: DropSourceEvidence;
   isReplica: number;
   isInGame: number;
 };
@@ -388,6 +397,100 @@ function hashText(text: string) {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+function readDropSourceEvidence(
+  row: CargoTitle
+): DropSourceEvidence {
+  const evidence: DropSourceEvidence = {
+    linkedSources: null,
+    requirements: null,
+    areas: null,
+    monsters: null,
+    text: null,
+  };
+
+  function readField(value: unknown): string | null {
+    if (typeof value !== "string" || !value.trim()) {
+      return null;
+    }
+
+    return normalize(decodeHtmlEntities(value)) || null;
+  }
+
+  try {
+    evidence.areas = readField(row.drop_areas);
+    evidence.monsters = readField(row.drop_monsters);
+
+    if (
+      typeof row.drop_text !== "string" ||
+      !row.drop_text.trim()
+    ) {
+      return evidence;
+    }
+
+    const template = document.createElement("template");
+
+    template.innerHTML = decodeHtmlEntities(row.drop_text);
+
+    template.content
+      .querySelectorAll(
+        ".hoverbox__display, .item-box, script, style, iframe, object, embed, sup.reference"
+      )
+      .forEach((element) => element.remove());
+
+    const rawText = template.content.textContent ?? "";
+    const linkedSources = new Set<string>();
+
+    const plainText = rawText.replace(
+      /\[\[([^\[\]]+)\]\]/g,
+      (_, content: string) => {
+        const [target, ...labels] = content.split("|");
+
+        const source = normalize(
+          target.replace(/_/g, " ")
+        );
+
+        if (/^(file|image|category):/i.test(source)) {
+          return "";
+        }
+
+        if (source && !source.startsWith("#")) {
+          linkedSources.add(source);
+        }
+
+        return labels.length > 0
+          ? labels[labels.length - 1]
+          : target;
+      }
+    );
+
+    evidence.text = normalize(plainText) || null;
+
+    evidence.linkedSources =
+      linkedSources.size > 0
+        ? [...linkedSources].sort().join(" | ")
+        : null;
+
+    if (evidence.text !== null) {
+      const requirements = Array.from(
+        evidence.text.matchAll(
+          /\b(level|tier|difficulty)\s*(\d+)\s*(\+)?/g
+        ),
+        (match) =>
+          `${match[1]} ${match[2]}${match[3] ?? ""}`
+      );
+
+      evidence.requirements = [
+        ...new Set(requirements),
+      ].sort().join(" | ");
+    }
+  } catch {
+    // Unreadable drop information must not
+    // interrupt the catalogue refresh.
+  }
+
+  return evidence;
+}
+
 function buildCargoUrl(offset: number) {
   const params = new URLSearchParams({
     action: "cargoquery",
@@ -405,6 +508,9 @@ function buildCargoUrl(offset: number) {
       "items.removal_version=removal_version",
       "items.drop_enabled=drop_enabled",
       "items.is_drop_restricted=drop_restricted",
+      "items.drop_text=drop_text",
+"items.drop_areas=drop_areas",
+"items.drop_monsters=drop_monsters",
       "items.is_in_game=is_in_game",
     ].join(","),
     // Do NOT filter is_in_game here. Removed/legacy uniques are part of the
@@ -776,7 +882,13 @@ async function fetchAllRemoteUniques() {
     }
 
     const payload = (await response.json()) as CargoResponse;
-    const rows = payload.cargoquery ?? [];
+    if (!Array.isArray(payload.cargoquery)) {
+  throw new Error(
+    "The Wiki returned invalid catalogue information."
+  );
+}
+
+const rows = payload.cargoquery;
 
     for (const result of rows) {
       const row = result.title ?? {};
@@ -836,6 +948,7 @@ reportedDropEnabled:
   parseReportedBoolean(row.drop_enabled),
 reportedDropRestricted:
   parseReportedBoolean(row.drop_restricted),
+  reportedDropSources: readDropSourceEvidence(row),
         isReplica: name.startsWith("Replica ") ? 1 : 0,
         isInGame:
           parseBool(row.is_in_game, true) ? 1 : 0,
@@ -868,6 +981,7 @@ type DropAvailabilitySnapshot = Record<
   {
     enabled: 0 | 1 | null;
     restricted: 0 | 1 | null;
+    sources?: DropSourceEvidence;
   }
 >;
 
@@ -931,17 +1045,103 @@ async function checkDropAvailabilityChanges(
       );
     }
 
-    next[item.id] = {
-      enabled:
-        item.reportedDropEnabled ??
-        old?.enabled ??
-        null,
+    const previousSources = old?.sources;
+const currentSources = item.reportedDropSources;
 
-      restricted:
-        item.reportedDropRestricted ??
-        old?.restricted ??
-        null,
-    };
+function fieldChanged(
+  before: string | null | undefined,
+  after: string | null
+): boolean {
+  return (
+    typeof before === "string" &&
+    after !== null &&
+    before !== after
+  );
+}
+
+if (
+  previousSources &&
+  old?.enabled === 1 &&
+  item.reportedDropEnabled === 1
+) {
+  const textChanged = fieldChanged(
+    previousSources.text,
+    currentSources.text
+  );
+
+  if (
+    fieldChanged(
+      previousSources.areas,
+      currentSources.areas
+    ) ||
+    fieldChanged(
+      previousSources.monsters,
+      currentSources.monsters
+    ) ||
+    (
+      textChanged &&
+      fieldChanged(
+        previousSources.linkedSources,
+        currentSources.linkedSources
+      )
+    )
+  ) {
+    descriptions.push(
+      "Wiki-listed drop sources changed"
+    );
+  }
+
+  if (
+    textChanged &&
+    fieldChanged(
+      previousSources.requirements,
+      currentSources.requirements
+    )
+  ) {
+    descriptions.push(
+      "Wiki-listed drop requirements changed"
+    );
+  }
+}
+
+    next[item.id] = {
+  enabled:
+    item.reportedDropEnabled ??
+    old?.enabled ??
+    null,
+
+  restricted:
+    item.reportedDropRestricted ??
+    old?.restricted ??
+    null,
+
+  sources: {
+    linkedSources:
+      currentSources.linkedSources ??
+      previousSources?.linkedSources ??
+      null,
+
+    requirements:
+      currentSources.requirements ??
+      previousSources?.requirements ??
+      null,
+
+    areas:
+      currentSources.areas ??
+      previousSources?.areas ??
+      null,
+
+    monsters:
+      currentSources.monsters ??
+      previousSources?.monsters ??
+      null,
+
+    text:
+      currentSources.text ??
+      previousSources?.text ??
+      null,
+  },
+};
 
     if (descriptions.length > 0) {
       changes.push({

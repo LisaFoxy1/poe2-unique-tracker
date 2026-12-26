@@ -26,7 +26,6 @@
   ]
 },
     "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-write-text",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
     "core:webview:allow-create-webview-window",

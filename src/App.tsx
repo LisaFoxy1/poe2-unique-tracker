@@ -26,7 +26,7 @@ import {
 } from "./earlyAccessMigration";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { read, utils } from "xlsx";
 import {
@@ -398,7 +398,9 @@ const POE2_UNIQUE_TAB_TYPE_ORDER = [
   "Flask",
   "Amulet",
   "Ring",
+  "Dagger",
   "Wand",
+  "Sword",
   "Mace",
   "Bow",
   "Staff",
@@ -415,6 +417,7 @@ const POE2_UNIQUE_TAB_TYPE_ORDER = [
   "Focus",
   "Sceptre",
   "Spear",
+  "Trap",
   "Quarterstaff",
   "Talisman",
 ] as const;
@@ -437,34 +440,22 @@ function comparePoe2UniqueTabTypes(
     return 0;
   }
 
-  /*
-   * Sword uniques arrive with 0.5.5, but we do not yet
-   * know where GGG places Swords in the unique stash tab.
-   * Keep them at the very bottom until the live tab order
-   * can be confirmed.
-   */
-  if (left === "Sword") {
-    return 1;
-  }
+  const leftRank = POE2_UNIQUE_TAB_TYPE_RANK.get(
+    left === "Traps" ? "Trap" : left,
+  );
 
-  if (right === "Sword") {
-    return -1;
-  }
-
-  const leftRank =
-    POE2_UNIQUE_TAB_TYPE_RANK.get(
-      left,
-    );
-  const rightRank =
-    POE2_UNIQUE_TAB_TYPE_RANK.get(
-      right,
-    );
+  const rightRank = POE2_UNIQUE_TAB_TYPE_RANK.get(
+    right === "Traps" ? "Trap" : right,
+  );
 
   if (
     leftRank !== undefined &&
     rightRank !== undefined
   ) {
-    return leftRank - rightRank;
+    return (
+      leftRank - rightRank ||
+      left.localeCompare(right)
+    );
   }
 
   if (leftRank !== undefined) {
@@ -475,11 +466,7 @@ function comparePoe2UniqueTabTypes(
     return 1;
   }
 
-  /*
-   * Future or otherwise unlisted item types remain stable
-   * and usable: they come after the known stash-tab types,
-   * alphabetically, but still before Sword.
-   */
+  // Unlisted or future item types appear at the end.
   return left.localeCompare(right);
 }
 
@@ -7111,7 +7098,6 @@ return;
     return;
   }
 
-  // Ignore lookup requests outside Path of Exile 2.
   if (!(await isPoe2Foreground())) {
     return;
   }
@@ -7119,157 +7105,125 @@ return;
   setHotkeyBusy(true);
   setHotkeyMessage("Copying hovered Path of Exile 2 item...");
 
-    let previousClipboard = "";
-    let capturedCursor: {
-      x: number;
-      y: number;
-    } | null = null;
+  let capturedCursor: {
+    x: number;
+    y: number;
+  } | null = null;
+
+  try {
+    try {
+      const cursor = await cursorPosition();
+
+      capturedCursor = {
+        x: cursor.x,
+        y: cursor.y,
+      };
+    } catch {
+      capturedCursor = null;
+    }
+
+    await wait(35);
+
+    if (!(await isPoe2Foreground())) {
+      return;
+    }
+
+    const previousSequence = await invoke<number>(
+      "get_clipboard_sequence_number",
+    );
+
+    await invoke("send_ctrl_c");
+
+    await wait(300);
+
+    if (!(await isPoe2Foreground())) {
+      return;
+    }
+
+    const currentSequence = await invoke<number>(
+      "get_clipboard_sequence_number",
+    );
+
+    const clipboardText =
+      currentSequence !== previousSequence
+        ? await readText()
+        : "";
+
+    await showOverlayLoading(capturedCursor);
+
+    if (!clipboardText.trim()) {
+      setHotkeyMessage(
+        "No item text was copied. Make sure the mouse is hovering a Path of Exile 2 item.",
+      );
+
+      await emit<string>(
+        "poe-overlay-message",
+        "No Path of Exile 2 item was copied.",
+      );
+
+      return;
+    }
+
+    setParserTestText(clipboardText);
+
+    const result = await identifyUniqueFromClipboard(
+      database,
+      clipboardText,
+    );
+
+    setParserTestResult(result);
+
+    if (result.status === "matched") {
+      const editionText =
+        result.edition === "normal"
+          ? ""
+          : ` \u2022 ${result.edition}`;
+
+      setHotkeyMessage(
+        `Matched ${result.name}${editionText}.`,
+      );
+
+      await openItemOverlay(result);
+    } else {
+      setHotkeyMessage(
+        "The hotkey copied an item, but PoE 2 Unique Tracker could not match it cleanly.",
+      );
+
+      await emit<string>(
+        "poe-overlay-message",
+        "Item copied, but no clean catalogue match was found.",
+      );
+
+      const messageOverlay = await WebviewWindow.getByLabel(
+        OVERLAY_LABEL,
+      );
+
+      if (messageOverlay) {
+        await messageOverlay.setFocus();
+      }
+    }
+  } catch (error) {
+    console.error("Global PoE lookup failed:", error);
+
+    const lookupErrorMessage =
+      error instanceof Error
+        ? `Lookup failed: ${error.message}`
+        : `Lookup failed: ${String(error)}`;
+
+    setHotkeyMessage(lookupErrorMessage);
 
     try {
-      try {
-        const cursor = await cursorPosition();
-
-        capturedCursor = {
-          x: cursor.x,
-          y: cursor.y,
-        };
-      } catch {
-  capturedCursor = null;
-}
-
-try {
-  previousClipboard = await readText();
-      } catch {
-        previousClipboard = "";
-      }
-
-      const sentinel =
-  `__POE_COLLECTOR_WAITING_${Date.now()}__`;
-
-// Check again before modifying the clipboard.
-if (!(await isPoe2Foreground())) {
-  return;
-}
-
-await writeText(sentinel);
-
-// Give Windows time to release the shortcut keys.
-await wait(35);
-
-// Cancel if the player switched windows.
-if (!(await isPoe2Foreground())) {
-  if ((await readText()) === sentinel) {
-    await writeText(previousClipboard);
-  }
-
-  return;
-}
-
-await invoke("send_ctrl_c");
-
-      let clipboardText = sentinel;
-
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        await wait(10);
-        clipboardText = await readText();
-
-        if (clipboardText !== sentinel) {
-          break;
-        }
-      }
-
-      await showOverlayLoading(
-        capturedCursor,
+      await emit<string>(
+        "poe-overlay-message",
+        lookupErrorMessage,
       );
-
-      if (
-        !clipboardText.trim() ||
-        clipboardText === sentinel
-      ) {
-        await writeText(previousClipboard);
-
-        setHotkeyMessage(
-          "No item text was copied. Make sure the mouse is hovering a Path of Exile 2 item.",
-        );
-
-        await emit<string>(
-          "poe-overlay-message",
-          "No Path of Exile 2 item was copied.",
-        );
-
-        return;
-      }
-
-      setParserTestText(clipboardText);
-
-      const result = await identifyUniqueFromClipboard(
-        database,
-        clipboardText,
-      );
-
-      setParserTestResult(result);
-
-      if (result.status === "matched") {
-        const editionText =
-          result.edition === "normal"
-            ? ""
-            : ` \u2022 ${result.edition}`;
-
-        setHotkeyMessage(
-          `Matched ${result.name}${editionText}.`,
-        );
-
-        await openItemOverlay(
-          result,
-        );
-      } else {
-        setHotkeyMessage(
-          "The hotkey copied an item, but PoE 2 Unique Tracker could not match it cleanly.",
-        );
-
-        await emit<string>(
-          "poe-overlay-message",
-         "Item copied, but no clean catalogue match was found.",
-        );
-        const messageOverlay =
-          await WebviewWindow.getByLabel(
-            OVERLAY_LABEL,
-          );
-
-        if (messageOverlay) {
-          await messageOverlay.setFocus();
-        }
-      }
-    } catch (error) {
-      console.error("Global PoE lookup failed:", error);
-
-      if (previousClipboard) {
-        try {
-          await writeText(previousClipboard);
-        } catch {
-          // Restoring the old clipboard is best-effort only.
-        }
-      }
-
-      const lookupErrorMessage =
-        error instanceof Error
-          ? `Lookup failed: ${error.message}`
-          : `Lookup failed: ${String(error)}`;
-
-      setHotkeyMessage(lookupErrorMessage);
-
-      try {
-        await emit<string>(
-          "poe-overlay-message",
-          lookupErrorMessage,
-        );
-      } catch {
-        // The overlay may not have been created yet.
-      }
-    } finally {
-      setHotkeyBusy(false);
+    } catch {
+      // The overlay may not have been created yet.
     }
+  } finally {
+    setHotkeyBusy(false);
   }
+}
 
   hotkeyLookupRef.current =
     identifyHoveredItemFromHotkey;
@@ -9695,8 +9649,8 @@ async function createBackupAndRestoreFromPrompt() {
   )}
 </h1>
           <p className="subtitle">
-            Path of Exile 2 Unique Collection Tracker
-          </p>
+  This product is not affiliated with or endorsed by Grinding Gear Games in any way.
+</p>
         </div>
 
         <button
