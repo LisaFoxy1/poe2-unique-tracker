@@ -1466,3 +1466,18 @@ button.tracking-badge:not(.active):hover {
   opacity: 0.6;
   margin-top: 16px;
 }
+
+.catalogue-update-primary.rollover-danger {
+  background: #782f2f;
+  border-color: #b65353;
+  color: #fff0f0;
+}
+
+.catalogue-update-primary.rollover-danger:hover:not(:disabled) {
+  background: #973b3b;
+}
+
+.catalogue-update-primary.rollover-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

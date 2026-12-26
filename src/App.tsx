@@ -46,6 +46,7 @@ import {
 import ImportReviewModal from "./ImportReviewModal";
 import AppUpdater from "./AppUpdater";
 import UniqueDetails from "./UniqueDetails";
+import { fetchChallengeLeagueSchedule } from "./leagueSchedule";
 import {
   chooseTrackerSnapshot,
   confirmTrackerSnapshotEra,
@@ -153,16 +154,6 @@ type CollectionProfile = {
   name: string;
   kind: "standard" | "challenge" | "early-access";
   isArchived: boolean;
-};
-
-type PoeTradeLeagueEntry = {
-  id: string;
-  text: string;
-  realm?: string | null;
-};
-
-type PoeTradeLeagueResponse = {
-  result: PoeTradeLeagueEntry[];
 };
 
 type WikiPageTitleResponse = {
@@ -1496,62 +1487,6 @@ function isExcludedLeagueKey(
   );
 }
 
-async function fetchActiveChallengeLeagues(): Promise<
-  PoeTradeLeagueEntry[]
-> {
-  const response = await fetch(
-    "https://www.pathofexile.com/api/trade2/data/leagues",
-    {
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "PoE2-Collector/0.1.1",
-      },
-    },
-  );
-
-  if (!response.ok) {
-    throw new Error(
-      `League lookup failed with HTTP ${response.status}.`,
-    );
-  }
-
-  const data =
-    (await response.json()) as PoeTradeLeagueResponse;
-
-  console.log(
-    "PoE 2 trade leagues:",
-    data.result.map((league) => league.id),
-  );
-
-  const seen = new Set<string>();
-
-  const activeLeagues =
-    data.result.filter((league) => {
-      if (
-        isExcludedLeagueKey(
-          league.id,
-        )
-      ) {
-        return false;
-      }
-
-      if (seen.has(league.id)) {
-        return false;
-      }
-
-      seen.add(league.id);
-      return true;
-    });
-
-  console.log(
-    "Detected active PoE 2 leagues:",
-    activeLeagues.map(
-      (league) => league.id,
-    ),
-  );
-
-  return activeLeagues;
-}
 async function initializeCollectionProfiles(
   db: Database,
 ): Promise<{
@@ -3154,6 +3089,24 @@ const [rolloverPreviewOpen, setRolloverPreviewOpen] =
 const [rolloverApplying, setRolloverApplying] =
   useState(false);
 
+  const [manualConfirmReady, setManualConfirmReady] =
+  useState(false);
+
+useEffect(() => {
+  if (
+    !rolloverPreviewOpen ||
+    rolloverMode !== "manual-confirm"
+  ) {
+    return;
+  }
+
+  const timer = window.setTimeout(() => {
+    setManualConfirmReady(true);
+  }, 1000);
+
+  return () => window.clearTimeout(timer);
+}, [rolloverPreviewOpen, rolloverMode]);
+
 const [manualRolloverProfileId, setManualRolloverProfileId] =
   useState("");
 
@@ -3333,15 +3286,20 @@ async function initializeLiveLeagues(
     PendingLeagueDetection[] = [];
 
     try {
-      const detectedLeagues =
-        await fetchActiveChallengeLeagues();
+      const leagueSchedule =
+  await fetchChallengeLeagueSchedule();
 
-      const activeLeagueKeys =
-        new Set(
-          detectedLeagues.map(
-            (league) => league.id,
-          ),
-        );
+const detectedLeagues = leagueSchedule.filter(
+  (league) =>
+    league.status === "active" &&
+    !isExcludedLeagueKey(league.id)
+);
+
+const endedLeagueKeys = new Set(
+  leagueSchedule
+    .filter((league) => league.status === "ended")
+    .map((league) => league.id)
+);
 
       const storedRows =
         await db.select<
@@ -3667,22 +3625,13 @@ let nextSortOrder = 10;
         nextSortOrder += 1;
       }
 
-      /*
-       * A league is considered potentially ended only when
-       * it used to be active locally but no longer appears
-       * in GGG's current active league list.
-       *
-       * We only SHOW a migration prompt here. No collection
-       * data moves until the user confirms it.
-       */
       const endedProfiles =
-        storedProfiles.filter(
-          (profile) =>
-            profile.league_key !== null &&
-            !activeLeagueKeys.has(
-              profile.league_key,
-            ),
-        );
+  storedProfiles.filter(
+    (profile) =>
+      profile.league_key !== null &&
+      !isExcludedLeagueKey(profile.league_key) &&
+      endedLeagueKeys.has(profile.league_key)
+  );
 
       if (
   endedProfiles.length > 0 &&
@@ -4115,24 +4064,19 @@ async function openManualLeagueRollover(
       "unknown";
 
     if (leagueKey) {
-      try {
-        const activeLeagues =
-          await fetchActiveChallengeLeagues();
+  try {
+    const leagueSchedule =
+      await fetchChallengeLeagueSchedule();
 
-        if (
-          activeLeagues.some(
-            (league) => league.id === leagueKey,
-          )
-        ) {
-          status = "active";
-        } else if (activeLeagues.length > 0) {
-          status = "ended";
-        }
-      } catch {
-        // If league status cannot be verified,
-        // require additional confirmation.
-      }
-    }
+    status =
+      leagueSchedule.find(
+        (league) => league.id === leagueKey
+      )?.status ?? "unknown";
+  } catch {
+    // If league status cannot be verified,
+    // require additional confirmation.
+  }
+}
 
     setManualRolloverStatus(status);
     setRolloverPreview(preview);
@@ -10174,7 +10118,7 @@ editionSources={
             ? "This league is still active. Are you sure you want to end your collection early? This action cannot be undone."
             : "The tracker could not verify whether this league has ended. Are you sure you want to continue? This action cannot be undone."
           : rolloverMode === "pending"
-            ? `${rolloverPreview.oldLeagueName} no longer appears in the active league list. Its collection can now be archived and merged into Standard. This action cannot be undone.`
+            ? `${rolloverPreview.oldLeagueName} has ended according to the Wiki league schedule. Its collection can now be archived and merged into Standard. This action cannot be undone.`
             : `${rolloverPreview.oldLeagueName} has been archived and merged into Standard. Other league collections were left untouched.`}
 </p>
         </div>
@@ -10184,7 +10128,7 @@ editionSources={
             <strong>
               {rolloverPreview.changedUniques}
             </strong>
-            <span>uniques changed</span>
+            <span>Uniques gaining new statuses</span>
           </div>
 
           <div>
@@ -10267,18 +10211,13 @@ editionSources={
     className="catalogue-update-secondary"
     disabled={rolloverApplying}
     onClick={() => {
-      if (rolloverMode === "manual-confirm") {
-        setRolloverMode("manual-pending");
-      } else {
-        setRolloverPreviewOpen(false);
-      }
-    }}
-  >
-    {rolloverMode === "manual-confirm"
-      ? "Go Back"
-      : rolloverMode === "manual-pending"
-        ? "Cancel"
-        : "Not Now"}
+  setRolloverPreviewOpen(false);
+}}
+>
+  {rolloverMode === "manual-confirm" ||
+  rolloverMode === "manual-pending"
+    ? "Cancel"
+    : "Not Now"}
   </button>
 )}
 
@@ -10287,27 +10226,50 @@ editionSources={
   rolloverMode === "manual-confirm") ? (
   <button
     type="button"
-    className="catalogue-update-primary"
-    disabled={rolloverApplying}
-    onClick={() => {
-      if (
-        rolloverMode === "manual-pending" &&
-        manualRolloverStatus !== "ended"
-      ) {
-        setRolloverMode("manual-confirm");
-        setRolloverChangesExpanded(false);
-        return;
-      }
+    <button
+  key={
+    rolloverMode === "manual-confirm"
+      ? "final-merge"
+      : "initial-merge"
+  }
+  type="button"
+  className={
+    rolloverMode === "manual-confirm"
+      ? "catalogue-update-primary rollover-danger"
+      : "catalogue-update-primary"
+  }
+  disabled={
+    rolloverApplying ||
+    (rolloverMode === "manual-confirm" &&
+      !manualConfirmReady)
+  }
+  onClick={() => {
+    if (
+      rolloverMode === "manual-pending" &&
+      manualRolloverStatus !== "ended"
+    ) {
+      setManualConfirmReady(false);
+      setRolloverMode("manual-confirm");
+      setRolloverChangesExpanded(false);
+      return;
+    }
 
-      void confirmLeagueRollover();
-    }}
-  >
-    {rolloverApplying
-      ? "Migrating League..."
-      : rolloverMode === "manual-confirm"
-        ? "Yes, Merge"
-        : "Merge into Standard"}
-  </button>
+    if (
+      rolloverMode === "manual-confirm" &&
+      !manualConfirmReady
+    ) {
+      return;
+    }
+
+    void confirmLeagueRollover();
+  }}
+>
+  {rolloverApplying
+    ? "Migrating League..."
+    : rolloverMode === "manual-confirm"
+      ? "Yes, Merge"
+      : "Merge into Standard"}
+</button>
           ) : rolloverMode ===
             "dev-pending" ? (
             <button
