@@ -36,6 +36,7 @@ import {
   shouldCheckCatalogueNow,
   syncCatalogueFromPoeWiki,
   type EditionAvailability,
+  type CatalogueAvailabilityChange,
   type ImportReconciliationSummary,
 } from "./catalogueSync";
 import {
@@ -119,12 +120,14 @@ type TrackerDiscoveryNotice =
       leagueName: string;
       profileId: string;
       items: TrackerDiscoveryItem[];
+      availabilityChanges?: CatalogueAvailabilityChange[];
       createdAt: number;
     }
   | {
       id: string;
-      kind: "new-unique";
+      kind: "new-unique" | "availability-change";
       items: TrackerDiscoveryItem[];
+      availabilityChanges?: CatalogueAvailabilityChange[];
       createdAt: number;
     };
 
@@ -829,25 +832,20 @@ async function clearPendingLeagueDetections(
 async function readDiscoveryNotices(
   db: Database,
 ): Promise<TrackerDiscoveryNotice[]> {
-  const saved =
-    await readJsonMeta<unknown>(
-      db,
-      PENDING_DISCOVERY_NOTICES_META_KEY,
-      [],
-    );
+  const saved = await readJsonMeta<unknown>(
+    db,
+    PENDING_DISCOVERY_NOTICES_META_KEY,
+    [],
+  );
 
   if (!Array.isArray(saved)) {
     return [];
   }
 
-  const notices:
-    TrackerDiscoveryNotice[] = [];
+  const notices: TrackerDiscoveryNotice[] = [];
 
   for (const entry of saved) {
-    if (
-      !entry ||
-      typeof entry !== "object"
-    ) {
+    if (!entry || typeof entry !== "object") {
       continue;
     }
 
@@ -857,61 +855,72 @@ async function readDiscoveryNotices(
       leagueName?: unknown;
       profileId?: unknown;
       items?: unknown;
+      availabilityChanges?: unknown;
       createdAt?: unknown;
     };
 
     if (
       typeof value.id !== "string" ||
-      (value.kind !== "new-league" &&
-        value.kind !== "new-unique") ||
+      (
+        value.kind !== "new-league" &&
+        value.kind !== "new-unique" &&
+        value.kind !== "availability-change"
+      ) ||
       !Array.isArray(value.items)
     ) {
       continue;
     }
 
-    const items:
-      TrackerDiscoveryItem[] = [];
+    const items: TrackerDiscoveryItem[] = [];
 
     for (const item of value.items) {
-      if (
-        !item ||
-        typeof item !== "object"
-      ) {
+      if (!item || typeof item !== "object") {
         continue;
       }
 
-      const candidate = item as {
-        id?: unknown;
-        name?: unknown;
-        itemType?: unknown;
-        variantLabel?: unknown;
-        releaseVersion?: unknown;
-      };
-
       if (
-        typeof candidate.id !== "string" ||
-        typeof candidate.name !== "string" ||
-        typeof candidate.itemType !== "string"
+        typeof item.id !== "string" ||
+        typeof item.name !== "string" ||
+        typeof item.itemType !== "string"
       ) {
         continue;
       }
 
       items.push({
-        id: candidate.id,
-        name: candidate.name,
-        itemType:
-          candidate.itemType,
+        id: item.id,
+        name: item.name,
+        itemType: item.itemType,
         variantLabel:
-          typeof candidate.variantLabel ===
-          "string"
-            ? candidate.variantLabel
+          typeof item.variantLabel === "string"
+            ? item.variantLabel
             : null,
         releaseVersion:
-          typeof candidate.releaseVersion ===
-          "string"
-            ? candidate.releaseVersion
+          typeof item.releaseVersion === "string"
+            ? item.releaseVersion
             : null,
       });
+    }
+
+    const availabilityChanges: CatalogueAvailabilityChange[] = [];
+
+    if (Array.isArray(value.availabilityChanges)) {
+      for (const change of value.availabilityChanges) {
+        if (
+          change &&
+          typeof change === "object" &&
+          typeof change.id === "string" &&
+          typeof change.name === "string" &&
+          typeof change.itemType === "string" &&
+          typeof change.description === "string"
+        ) {
+          availabilityChanges.push({
+            id: change.id,
+            name: change.name,
+            itemType: change.itemType,
+            description: change.description,
+          });
+        }
+      }
     }
 
     const createdAt =
@@ -931,11 +940,10 @@ async function readDiscoveryNotices(
       notices.push({
         id: value.id,
         kind: "new-league",
-        leagueName:
-          value.leagueName,
-        profileId:
-          value.profileId,
+        leagueName: value.leagueName,
+        profileId: value.profileId,
         items,
+        availabilityChanges,
         createdAt,
       });
 
@@ -944,8 +952,9 @@ async function readDiscoveryNotices(
 
     notices.push({
       id: value.id,
-      kind: "new-unique",
+      kind: value.kind,
       items,
+      availabilityChanges,
       createdAt,
     });
   }
@@ -4975,23 +4984,17 @@ const isLegacyOnly =
         const createdAt =
           Date.now();
 
-        const leagueNotices:
-          TrackerDiscoveryNotice[] =
-          pendingLeagueDetections.map(
-            (entry) => ({
-              id:
-                `new-league:${entry.profileId}`,
-              kind:
-                "new-league" as const,
-              leagueName:
-                entry.leagueName,
-              profileId:
-                entry.profileId,
-              items:
-                newlyDiscoveredItems,
-              createdAt,
-            }),
-          );
+        const leagueNotices: TrackerDiscoveryNotice[] =
+  pendingLeagueDetections.map((entry, index) => ({
+    id: `new-league:${entry.profileId}`,
+    kind: "new-league",
+    leagueName: entry.leagueName,
+    profileId: entry.profileId,
+    items: newlyDiscoveredItems,
+    availabilityChanges:
+      index === 0 ? result.availabilityChanges : [],
+    createdAt,
+  }));
 
         const queued =
           await appendDiscoveryNotices(
@@ -5013,36 +5016,32 @@ const isLegacyOnly =
           db,
         );
       } else if (
-        newlyDiscoveredItems.length >
-        0
-      ) {
-        /*
-         * A unique discovered during an already-running league is
-         * intentionally left without profile_collection_review rows.
-         * That means it appears as Unreviewed in every collection
-         * until the player chooses a status.
-         */
-        const queued =
-          await appendDiscoveryNotices(
-            db,
-            [
-              {
-                id:
-                  `new-unique:${result.revision}`,
-                kind:
-                  "new-unique",
-                items:
-                  newlyDiscoveredItems,
-                createdAt:
-                  Date.now(),
-              },
-            ],
-          );
+  newlyDiscoveredItems.length > 0 ||
+  result.availabilityChanges.length > 0
+) {
+  const queued = await appendDiscoveryNotices(
+    db,
+    [
+      {
+        id:
+          newlyDiscoveredItems.length > 0
+            ? `new-unique:${result.revision}`
+            : `availability-change:${result.checkedAt}`,
 
-        setDiscoveryNotices(
-          queued,
-        );
-      }
+        kind:
+          newlyDiscoveredItems.length > 0
+            ? "new-unique"
+            : "availability-change",
+
+        items: newlyDiscoveredItems,
+        availabilityChanges: result.availabilityChanges,
+        createdAt: Date.now(),
+      },
+    ],
+  );
+
+  setDiscoveryNotices(queued);
+}
 
       const reconciliation =
         await reconcileImportedCollection(
@@ -10308,156 +10307,161 @@ editionSources={
   )}
 
       {activeDiscoveryNotice && (
-        <div className="catalogue-update-overlay">
-          <section
-            className="catalogue-update-modal"
-            style={{
-              width:
-                "min(720px, calc(100vw - 40px))",
-              maxWidth: 720,
-            }}
-          >
-            <div className="catalogue-update-heading">
-              <span className="catalogue-update-kicker">
-                {activeDiscoveryNotice.kind ===
-                "new-league"
-                  ? "NEW LEAGUE DETECTED"
-                  : activeDiscoveryNotice.items.length ===
-                      1
-                    ? "NEW UNIQUE ADDED TO TRACKER"
-                    : "NEW UNIQUES ADDED TO TRACKER"}
-              </span>
+  <div className="catalogue-update-overlay">
+    <section
+      className="catalogue-update-modal"
+      style={{
+        width: "min(720px, calc(100vw - 40px))",
+        maxWidth: 720,
+      }}
+    >
+      <div className="catalogue-update-heading">
+        <span className="catalogue-update-kicker">
+          {activeDiscoveryNotice.kind === "new-league"
+            ? "NEW LEAGUE DETECTED"
+            : activeDiscoveryNotice.kind === "availability-change"
+              ? "DROP AVAILABILITY UPDATED"
+              : activeDiscoveryNotice.items.length === 1
+                ? "NEW UNIQUE ADDED TO TRACKER"
+                : "NEW UNIQUES ADDED TO TRACKER"}
+        </span>
 
-              <h2>
-                {activeDiscoveryNotice.kind ===
-                "new-league"
-                  ? activeDiscoveryNotice.leagueName
-                  : activeDiscoveryNotice.items.length ===
-                      1
-                    ? activeDiscoveryNotice.items[0]?.name ??
-                      "New unique"
-                    : `${activeDiscoveryNotice.items.length} new uniques found`}
-              </h2>
+        <h2>
+          {activeDiscoveryNotice.kind === "new-league"
+            ? activeDiscoveryNotice.leagueName
+            : activeDiscoveryNotice.kind === "availability-change"
+              ? "Unique Drop Availability"
+              : activeDiscoveryNotice.items.length === 1
+                ? activeDiscoveryNotice.items[0]?.name
+                : `${activeDiscoveryNotice.items.length} new uniques found`}
+        </h2>
 
-              <p>
-                {activeDiscoveryNotice.kind ===
-                "new-league"
-                  ? `${activeDiscoveryNotice.leagueName} is now available as a fresh collection. ${activeDiscoveryNotice.items.length} new ${
-                      activeDiscoveryNotice.items.length === 1
-                        ? "unique was"
-                        : "uniques were"
-                    } added to the tracker during the league refresh.`
-                  : `${activeDiscoveryNotice.items.length} new ${
-                      activeDiscoveryNotice.items.length === 1
-                        ? "unique was"
-                        : "uniques were"
-                    } found by the daily catalogue check. ${
-                      activeDiscoveryNotice.items.length === 1
-                        ? "It is"
-                        : "They are"
-                    } marked Unreviewed until you choose a collection status.`}
-              </p>
+        <p>
+          {activeDiscoveryNotice.kind === "new-league"
+            ? `${activeDiscoveryNotice.leagueName} is now available as a fresh collection.`
+            : activeDiscoveryNotice.kind === "availability-change"
+              ? "The latest Wiki refresh reported changes to how existing uniques can be obtained. Your collection progress has not been changed by this notification."
+              : "New catalogue entries have been added and marked Unreviewed until you choose a collection status."}
+        </p>
+      </div>
+
+      <div className="catalogue-update-stats">
+        {activeDiscoveryNotice.kind !==
+          "availability-change" && (
+          <>
+            <div>
+              <strong>
+                {activeDiscoveryNotice.items.length}
+              </strong>
+              <span>new uniques</span>
             </div>
 
-            <div className="catalogue-update-stats">
-              <div>
-                <strong>
-                  {activeDiscoveryNotice.items.length}
-                </strong>
-                <span>
-                  {activeDiscoveryNotice.items.length ===
-                  1
-                    ? "new unique"
-                    : "new uniques"}
-                </span>
-              </div>
-
-              <div>
-                <strong>
-                  {activeDiscoveryNotice.kind ===
-                  "new-league"
-                    ? "Missing"
-                    : "Unreviewed"}
-                </strong>
-                <span>starting status</span>
-              </div>
+            <div>
+              <strong>
+                {activeDiscoveryNotice.kind === "new-league"
+                  ? "Missing"
+                  : "Unreviewed"}
+              </strong>
+              <span>starting status</span>
             </div>
+          </>
+        )}
 
-            {activeDiscoveryNotice.items.length >
-              0 && (
-              <>
-                <div className="catalogue-update-actions">
-                  <button
-                    type="button"
-                    className="catalogue-update-secondary"
-                    onClick={() =>
-                      setDiscoveryDetailsExpanded(
-                        (current) => !current,
-                      )
-                    }
-                  >
-                    {discoveryDetailsExpanded
-                      ? "Hide New Uniques"
-                      : "View New Uniques"}
-                  </button>
-                </div>
+        {(activeDiscoveryNotice.availabilityChanges?.length ?? 0) > 0 && (
+          <div>
+            <strong>
+              {activeDiscoveryNotice.availabilityChanges?.length}
+            </strong>
+            <span>availability changes</span>
+          </div>
+        )}
+      </div>
 
-                {discoveryDetailsExpanded && (
-                  <div
-                    style={{
-                      maxHeight: 280,
-                      overflowY: "auto",
-                      borderTop:
-                        "1px solid #3c352d",
-                    }}
-                  >
-                    {activeDiscoveryNotice.items.map(
-                      (item) => (
-                        <p
-                          className="catalogue-update-note"
-                          key={item.id}
-                        >
-                          <strong>
-                            {item.name}
-                          </strong>
-                          {item.variantLabel
-                            ? ` \u2014 ${item.variantLabel}`
-                            : ""}
-                          {" \u2022 "}
-                          {item.itemType}
-                        </p>
-                      ),
-                    )}
-                  </div>
-                )}
-              </>
-            )}
+      {activeDiscoveryNotice.items.length > 0 && (
+        <>
+          <div className="catalogue-update-actions">
+            <button
+              type="button"
+              className="catalogue-update-secondary"
+              onClick={() =>
+                setDiscoveryDetailsExpanded(
+                  (current) => !current,
+                )
+              }
+            >
+              {discoveryDetailsExpanded
+                ? "Hide New Uniques"
+                : "View New Uniques"}
+            </button>
+          </div>
 
-            {activeDiscoveryNotice.kind ===
-              "new-league" &&
-              activeDiscoveryNotice.items.length ===
-                0 && (
-                <p className="catalogue-update-note">
-                  No new catalogue entries were discovered
-                  in this refresh. The league collection was
-                  still created normally.
+          {discoveryDetailsExpanded && (
+            <div style={{ maxHeight: 240, overflowY: "auto" }}>
+              {activeDiscoveryNotice.items.map((item) => (
+                <p
+                  className="catalogue-update-note"
+                  key={item.id}
+                >
+                  <strong>{item.name}</strong>
+                  {item.variantLabel
+                    ? ` — ${item.variantLabel}`
+                    : ""}
+                  {" • "}
+                  {item.itemType}
                 </p>
-              )}
-
-            <div className="catalogue-update-actions">
-              <button
-                type="button"
-                className="catalogue-update-primary"
-                onClick={() =>
-                  void dismissDiscoveryNotice()
-                }
-              >
-                Got it
-              </button>
+              ))}
             </div>
-          </section>
+          )}
+        </>
+      )}
+
+      {(activeDiscoveryNotice.availabilityChanges?.length ?? 0) > 0 && (
+        <div
+          style={{
+            maxHeight: 240,
+            overflowY: "auto",
+            marginTop: 16,
+          }}
+        >
+          <h3>Drop Availability Changes</h3>
+
+          {activeDiscoveryNotice.availabilityChanges?.map(
+            (change) => (
+              <p
+                className="catalogue-update-note"
+                key={change.id}
+              >
+                <strong>{change.name}</strong>
+                {" — "}
+                {change.itemType}
+                <br />
+                {change.description}
+              </p>
+            ),
+          )}
         </div>
       )}
+
+      {activeDiscoveryNotice.kind === "new-league" &&
+        activeDiscoveryNotice.items.length === 0 && (
+          <p className="catalogue-update-note">
+            No new catalogue entries were discovered
+            in this refresh.
+          </p>
+        )}
+
+      <div className="catalogue-update-actions">
+        <button
+          type="button"
+          className="catalogue-update-primary"
+          onClick={() => void dismissDiscoveryNotice()}
+        >
+          Got it
+        </button>
+      </div>
+    </section>
+  </div>
+)}
 
       {!activeDiscoveryNotice &&
         catalogueUpdateOpen &&

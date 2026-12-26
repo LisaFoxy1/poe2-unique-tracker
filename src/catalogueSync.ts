@@ -1,7 +1,12 @@
 import Database from "@tauri-apps/plugin-sql";
 import { fetch } from "@tauri-apps/plugin-http";
 
-
+export type CatalogueAvailabilityChange = {
+  id: string;
+  name: string;
+  itemType: string;
+  description: string;
+};
 
 export type CatalogueSyncSummary = {
   revision: string;
