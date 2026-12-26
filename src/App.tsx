@@ -6971,7 +6971,12 @@ for (const row of profileStateRows) {
       flags: [],
       reviewed: row.reviewed === 1,
       isLegacyOnly:
-        catalogueVariant.is_legacy_only === 1,
+  row.kind === "standard" &&
+  result.matchedBy !== "name-and-base" &&
+  isCuratedLegacyVariant(
+    result.name,
+    result.variantLabel,
+  ),
     };
 
     profileStatesById.set(
@@ -7012,7 +7017,10 @@ const profileStates =
   localEntry.editionAvailability,
 editionSources:
   localEntry.editionSources,
-isLegacyOnly: localEntry.isLegacyOnly,
+isLegacyOnly:
+  profileStates.find(
+    (profile) => profile.id === activeProfileId,
+  )?.isLegacyOnly ?? false,
       statusColors,
       collectionRules,
       extraTracking,
