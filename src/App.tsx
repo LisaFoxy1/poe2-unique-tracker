@@ -46,6 +46,7 @@ import {
 import ImportReviewModal from "./ImportReviewModal";
 import AppUpdater from "./AppUpdater";
 import UniqueDetails from "./UniqueDetails";
+import ReportIssue from "./ReportIssue";
 import { fetchChallengeLeagueSchedule } from "./leagueSchedule";
 import { recoverWikiIdentityChanges } from "./catalogueIdentity";
 import {
@@ -12144,6 +12145,8 @@ editionSources={
     </p>
   )}
 </div>
+
+<ReportIssue version={appVersion} />
 
             {import.meta.env.DEV && (
               <>

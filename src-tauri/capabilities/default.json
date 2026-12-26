@@ -1,11 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": [
-    "main",
-    "poe-overlay"
-],
+  "description": "Permissions for the main tracker window",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "opener:default",
@@ -14,17 +11,17 @@
     "sql:allow-execute",
     "fs:allow-read-file",
     "fs:allow-write-file",
-  {
-  "identifier": "http:default",
-  "allow": [
     {
-      "url": "https://www.poe2wiki.net/w/api.php"
+      "identifier": "http:default",
+      "allow": [
+        {
+          "url": "https://www.poe2wiki.net/w/api.php"
+        },
+        {
+          "url": "https://www.poe2wiki.net/images/**"
+        }
+      ]
     },
-    {
-      "url": "https://www.poe2wiki.net/images/**"
-    }
-  ]
-},
     "clipboard-manager:allow-read-text",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
@@ -33,6 +30,14 @@
     "core:window:allow-hide",
     "core:window:allow-show",
     "core:window:allow-set-position",
-    "core:window:allow-set-focus"
+    "core:window:allow-set-focus",
+    "core:window:allow-minimize",
+    "core:window:allow-unminimize",
+    "allow-send-ctrl-c",
+    "allow-is-poe2-foreground",
+    "allow-get-clipboard-sequence-number",
+    "allow-restart-tracker-for-release",
+    "allow-execute-sqlite-transaction",
+    "allow-write-tracker-backup"
   ]
 }

@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay",
+  "description": "Restricted permissions for the in-game lookup popup",
+  "windows": ["poe-overlay"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:allow-emit",
+    "core:window:allow-get-all-windows",
+    "core:window:allow-is-focused",
+    "core:window:allow-hide",
+    "allow-get-foreground-process-name"
+  ]
+}

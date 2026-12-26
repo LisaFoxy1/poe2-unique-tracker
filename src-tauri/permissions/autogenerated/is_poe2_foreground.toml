@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-is-poe2-foreground"
+description = "Enables the is_poe2_foreground command without any pre-configured scope."
+commands.allow = ["is_poe2_foreground"]
+
+[[permission]]
+identifier = "deny-is-poe2-foreground"
+description = "Denies the is_poe2_foreground command without any pre-configured scope."
+commands.deny = ["is_poe2_foreground"]

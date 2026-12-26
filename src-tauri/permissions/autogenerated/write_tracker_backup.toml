@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-write-tracker-backup"
+description = "Enables the write_tracker_backup command without any pre-configured scope."
+commands.allow = ["write_tracker_backup"]
+
+[[permission]]
+identifier = "deny-write-tracker-backup"
+description = "Denies the write_tracker_backup command without any pre-configured scope."
+commands.deny = ["write_tracker_backup"]
