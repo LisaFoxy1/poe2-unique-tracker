@@ -68,6 +68,9 @@
     }
   },
   "plugins": {
+    "sql": {
+  "preload": ["sqlite:poe2-collector.db"]
+},
   "http": {
     "scopeRedirects": true
   },

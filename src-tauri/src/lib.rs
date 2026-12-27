@@ -231,7 +231,7 @@ async fn execute_sqlite_transaction(
         .map_err(|error| error.to_string())?;
 
     for statement in statements {
-        let mut query = sqlx::query(&statement.sql);
+       let mut query = sqlx::query(sqlx::AssertSqlSafe(statement.sql));
 
         for value in statement.params {
             query = query.bind(value);

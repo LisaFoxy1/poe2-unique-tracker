@@ -5865,7 +5865,7 @@ useEffect(() => {
   useEffect(() => {
     async function initializeDatabase() {
       try {
-        const db = await Database.load(
+        const db = Database.get(
   "sqlite:poe2-collector.db",
 );
 
