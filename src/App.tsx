@@ -6146,13 +6146,16 @@ setActiveProfileId(
   `);
 
 const savedBackupFolder =
-  await db.select<
-    { value: string }[]
-  >(`
-    SELECT value
-    FROM app_meta
-    WHERE key = 'restore_backup_folder'
-  `);
+  await invoke<string | null>(
+    "get_approved_backup_folder",
+  ).catch((error) => {
+    console.warn(
+      "Could not load approved backup folder:",
+      error,
+    );
+
+    return null;
+  });
 
         const savedLookupHotkey =
   await db.select<
@@ -6236,11 +6239,7 @@ if (
   setBackupSetupComplete(true);
 }
 
-if (savedBackupFolder.length > 0) {
-  setBackupFolder(
-    savedBackupFolder[0].value,
-  );
-}
+setBackupFolder(savedBackupFolder ?? "");
 
         let resolvedLookupHotkey =
   savedLookupHotkey[0]?.value.trim() ||
@@ -9219,38 +9218,13 @@ async function persistBackupMode(
 
 async function chooseBackupFolder():
   Promise<string | null> {
-  if (!database) {
-    throw new Error(
-      "The local database is not ready yet.",
-    );
-  }
+  const selected = await invoke<string | null>(
+    "choose_tracker_backup_folder",
+  );
 
-  const selected =
-    await open({
-      multiple: false,
-      directory: true,
-    });
-
-  if (
-    !selected ||
-    Array.isArray(selected)
-  ) {
+  if (!selected) {
     return null;
   }
-
-  await database.execute(
-    `
-      INSERT OR REPLACE INTO app_meta (
-        key,
-        value
-      )
-      VALUES (
-        'restore_backup_folder',
-        ?
-      )
-    `,
-    [selected],
-  );
 
   setBackupFolder(selected);
 

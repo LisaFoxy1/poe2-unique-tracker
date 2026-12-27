@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-choose-tracker-backup-folder"
+description = "Enables the choose_tracker_backup_folder command without any pre-configured scope."
+commands.allow = ["choose_tracker_backup_folder"]
+
+[[permission]]
+identifier = "deny-choose-tracker-backup-folder"
+description = "Denies the choose_tracker_backup_folder command without any pre-configured scope."
+commands.deny = ["choose_tracker_backup_folder"]

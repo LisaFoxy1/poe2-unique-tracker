@@ -9,6 +9,8 @@ fn main() {
                 "restart_tracker_for_release",
                 "execute_sqlite_transaction",
                 "write_tracker_backup",
+                "choose_tracker_backup_folder",
+                "get_approved_backup_folder",
             ]),
         ),
     )

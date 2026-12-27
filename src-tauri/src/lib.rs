@@ -259,12 +259,129 @@ async fn execute_sqlite_transaction(
     Ok(())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BackupFolderApproval {
+    selected_path: std::path::PathBuf,
+    canonical_path: std::path::PathBuf,
+}
+
+fn backup_approval_path(
+    app: &tauri::AppHandle,
+) -> Result<std::path::PathBuf, String> {
+    Ok(
+        app.path()
+            .app_config_dir()
+            .map_err(|error| error.to_string())?
+            .join("approved-backup-folder.json"),
+    )
+}
+
+fn read_backup_approval(
+    app: &tauri::AppHandle,
+) -> Result<Option<BackupFolderApproval>, String> {
+    match std::fs::read(backup_approval_path(app)?) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn choose_tracker_backup_folder(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let selected = app
+        .dialog()
+        .file()
+        .set_title("Choose PoE 2 Tracker Backup Folder")
+        .blocking_pick_folder();
+
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+
+    let selected_path = selected
+        .into_path()
+        .map_err(|error| error.to_string())?;
+
+    let canonical_path = selected_path
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+
+    if !canonical_path.is_dir() {
+        return Err(
+            "The selected backup folder is invalid."
+                .to_string(),
+        );
+    }
+
+    let approval = BackupFolderApproval {
+        selected_path,
+        canonical_path,
+    };
+
+    let settings_path = backup_approval_path(&app)?;
+
+    if let Some(parent) = settings_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| error.to_string())?;
+    }
+
+    let settings_bytes = serde_json::to_vec(&approval)
+        .map_err(|error| error.to_string())?;
+
+    std::fs::write(settings_path, settings_bytes)
+        .map_err(|error| error.to_string())?;
+
+    Ok(Some(
+        approval.selected_path
+            .to_string_lossy()
+            .to_string(),
+    ))
+}
+
+#[tauri::command]
+fn get_approved_backup_folder(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    let Some(approval) = read_backup_approval(&app)? else {
+        return Ok(None);
+    };
+
+    match approval.selected_path.canonicalize() {
+        Ok(path)
+            if path == approval.canonical_path
+                && path.is_dir() =>
+        {
+            Ok(Some(
+                approval.selected_path
+                    .to_string_lossy()
+                    .to_string(),
+            ))
+        }
+        _ => Ok(None),
+    }
+}
+
 #[tauri::command]
 fn write_tracker_backup(
+    app: tauri::AppHandle,
     directory: String,
     file_name: String,
     bytes: Vec<u8>,
 ) -> Result<String, String> {
+    use std::io::Write;
+
     let directory_path =
         std::path::PathBuf::from(directory);
 
@@ -282,35 +399,90 @@ fn write_tracker_backup(
         );
     }
 
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-    {
+        let approved = read_backup_approval(&app)?
+        .ok_or_else(|| {
+            "Please choose your backup folder again in Settings."
+                .to_string()
+        })?;
+
+    let requested_folder = directory_path
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+
+    if requested_folder != approved.canonical_path {
+        return Err(
+            "The requested backup folder is not approved."
+                .to_string(),
+        );
+    }
+
+    let valid_filename = file_name
+        .strip_prefix("PoE2-Tracker-Backup-")
+        .and_then(|name| name.strip_suffix(".xlsx"))
+        .map(|stamp| {
+            stamp.len() == 17
+                && stamp.bytes().enumerate().all(
+                    |(index, byte)| {
+                        if matches!(index, 4 | 7 | 10) {
+                            byte == b'-'
+                        } else {
+                            byte.is_ascii_digit()
+                        }
+                    },
+                )
+        })
+        .unwrap_or(false);
+
+    if !valid_filename {
         return Err(
             "The backup filename is invalid."
                 .to_string(),
         );
     }
 
-    let target_path =
-        directory_path.join(file_name);
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err(
+            "The backup does not have a valid Excel archive header."
+                .to_string(),
+        );
+    }
 
-    std::fs::write(
-        &target_path,
-        bytes,
-    )
-    .map_err(|error| {
-        format!(
-            "Could not create the local backup: {}",
-            error
-        )
-    })?;
+    let target_path =
+    requested_folder.join(&file_name);
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target_path)
+        .map_err(|error| {
+            if error.kind()
+                == std::io::ErrorKind::AlreadyExists
+            {
+                "A backup with this filename already exists."
+                    .to_string()
+            } else {
+                format!(
+                    "Could not create the local backup: {}",
+                    error
+                )
+            }
+        })?;
+
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| {
+            format!(
+                "Could not save the local backup: {}",
+                error
+            )
+        })?;
 
     Ok(
-        target_path
-            .to_string_lossy()
-            .to_string(),
-    )
+    directory_path
+        .join(file_name)
+        .to_string_lossy()
+        .to_string(),
+)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -420,7 +592,9 @@ pub fn run() {
     get_clipboard_sequence_number,
     restart_tracker_for_release,
     execute_sqlite_transaction,
-    write_tracker_backup
+    write_tracker_backup,
+    choose_tracker_backup_folder,
+    get_approved_backup_folder
 ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

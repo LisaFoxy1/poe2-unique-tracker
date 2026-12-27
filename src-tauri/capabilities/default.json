@@ -5,7 +5,20 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default",
+    {
+  "identifier": "opener:allow-open-url",
+  "allow": [
+    {
+      "url": "https://www.poe2wiki.net/w/index.php[?]*"
+    },
+    {
+      "url": "https://mail.google.com/mail/[?]*"
+    },
+    {
+      "url": "mailto:contact@bloomcat.dev[?]*"
+    }
+  ]
+},
     "dialog:default",
     "sql:default",
     "sql:allow-execute",
@@ -38,6 +51,8 @@
     "allow-get-clipboard-sequence-number",
     "allow-restart-tracker-for-release",
     "allow-execute-sqlite-transaction",
-    "allow-write-tracker-backup"
+    "allow-write-tracker-backup",
+    "allow-choose-tracker-backup-folder",
+    "allow-get-approved-backup-folder"
   ]
 }

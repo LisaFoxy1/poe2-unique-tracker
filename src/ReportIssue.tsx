@@ -140,7 +140,7 @@ export default function ReportIssue({
 
         {showTemplate && (
           <>
-            <label>Subject</label>
+            <label>Subject</label>¨¨
 
             <input
               className="collection-profile-select"
