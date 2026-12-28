@@ -59,6 +59,7 @@ import {
 } from "./trackerSnapshot";
 import { FULL_RELEASE_CUTOFF } from "./releaseTransition";
 import "./App.css";
+const START_IN_TRAY_STORAGE_KEY = "poe2-tracker.start-in-tray";
 
 type TrackingFlag =
   | "owned"
@@ -2926,10 +2927,17 @@ useEffect(() => {
   const [isImporting, setIsImporting] = useState(false);
   const [database, setDatabase] = useState<Database | null>(null);
   const [databaseReady, setDatabaseReady] = useState(false);
-  const [
-  closePromptOpen,
-  setClosePromptOpen,
-] = useState(false);
+  const [startInTray, setStartInTray] = useState(() => {
+  try {
+    return window.localStorage.getItem(
+      START_IN_TRAY_STORAGE_KEY,
+    ) === "true";
+  } catch {
+    return false;
+  }
+});
+
+const startupHandledRef = useRef(false);
   const [collectionProfiles, setCollectionProfiles] = useState<
     CollectionProfile[]
   >([]);
@@ -3256,23 +3264,28 @@ useEffect(() => {
 }, [database, settingsOpen, catalogueChecking]);
 
 useEffect(() => {
-  let unlistenClose:
-    | (() => void)
-    | undefined;
+  if (startupHandledRef.current) {
+    return;
+  }
 
-  void listen<void>(
-    "main-close-requested",
-    () => {
-      setClosePromptOpen(true);
-    },
-  ).then((unlisten) => {
-    unlistenClose = unlisten;
-  });
+  startupHandledRef.current = true;
 
-  return () => {
-    unlistenClose?.();
-  };
-}, []);
+  if (startInTray) {
+    return;
+  }
+
+  const mainWindow = WebviewWindow.getCurrent();
+
+  void mainWindow
+    .show()
+    .then(() => mainWindow.setFocus())
+    .catch((error) => {
+      console.error(
+        "Could not show tracker on startup:",
+        error,
+      );
+    });
+}, [startInTray]);
 
 async function initializeLiveLeagues(
   db: Database,
@@ -9541,31 +9554,23 @@ async function createBackupAndRestoreFromPrompt() {
   }
 }
 
-  async function minimizeMainWindow() {
-    setClosePromptOpen(false);
+  function changeStartInTray(checked: boolean) {
+  try {
+    window.localStorage.setItem(
+      START_IN_TRAY_STORAGE_KEY,
+      String(checked),
+    );
 
-    const mainWindow =
-      await WebviewWindow.getByLabel(
-        "main",
-      );
+    setStartInTray(checked);
+  } catch (error) {
+    console.error(
+      "Could not save startup preference:",
+      error,
+    );
 
-    if (mainWindow) {
-      await mainWindow.minimize();
-    }
+    setAppError("Could not save startup preference.");
   }
-
-  async function hideMainWindowToTray() {
-    setClosePromptOpen(false);
-
-    const mainWindow =
-      await WebviewWindow.getByLabel(
-        "main",
-      );
-
-    if (mainWindow) {
-      await mainWindow.hide();
-    }
-  }
+}
 
   return (
   <main className="app">
@@ -11489,58 +11494,6 @@ editionSources={
     </div>
   )}
 
-            {closePromptOpen && (
-        <div className="catalogue-update-overlay">
-          <section className="catalogue-update-modal">
-            <div className="catalogue-update-heading">
-              <span className="catalogue-update-kicker">
-                CLOSE TRACKER
-              </span>
-
-              <h2>What should the tracker do?</h2>
-
-              <p>
-                Minimize keeps the window on your taskbar.
-                Closing to tray hides the window while keeping
-                the in-game lookup hotkey running.
-              </p>
-            </div>
-
-            <div className="catalogue-update-actions">
-              <button
-                type="button"
-                className="catalogue-update-secondary"
-                onClick={() =>
-                  setClosePromptOpen(false)
-                }
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                className="catalogue-update-secondary"
-                onClick={() =>
-                  void minimizeMainWindow()
-                }
-              >
-                Minimize
-              </button>
-
-              <button
-                type="button"
-                className="catalogue-update-primary"
-                onClick={() =>
-                  void hideMainWindowToTray()
-                }
-              >
-                Close to Tray
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-
       {settingsOpen && (
         <div
           className="settings-overlay"
@@ -11570,6 +11523,35 @@ editionSources={
                 {"\u00D7"}
               </button>
             </div>
+
+            <div className="settings-section">
+  <h3>Startup Behaviour</h3>
+
+  <p className="settings-help">
+    Choose whether the tracker opens on screen
+    or starts in the background.
+  </p>
+
+  <div className="settings-toggle-list">
+    <label className="settings-toggle-row">
+      <span>Start minimized to system tray</span>
+
+      <input
+        type="checkbox"
+        checked={startInTray}
+        onChange={(event) =>
+          changeStartInTray(event.target.checked)
+        }
+      />
+    </label>
+  </div>
+
+  <p className="settings-help">
+    Closing the tracker hides it in the system tray.
+    To exit completely, right-click the tray icon
+    and select Exit Application.
+  </p>
+</div>
 
             <div className="settings-section">
               <h3>Status Colors</h3>

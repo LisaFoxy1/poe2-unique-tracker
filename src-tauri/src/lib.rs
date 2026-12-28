@@ -17,8 +17,7 @@ use std::time::Duration;
 #[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    Emitter,
+    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     Manager,
 };
 
@@ -540,6 +539,20 @@ pub fn run() {
             .tooltip("PoE 2 Unique Tracker")
             .menu(&tray_menu)
             .show_menu_on_left_click(false)
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } = event {
+                    if let Some(window) =
+                        tray.app_handle().get_webview_window("main")
+                    {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+            })
             .on_menu_event(|app, event| match event.id.as_ref() {
                 "open_tracker" => {
                     if let Some(window) =
@@ -556,10 +569,6 @@ pub fn run() {
                 _ => {}
             })
             .build(app)?;
-
-        if let Some(window) = app.get_webview_window("main") {
-            window.minimize()?;
-        }
     }
 
     Ok(())
@@ -573,10 +582,9 @@ pub fn run() {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
 
-        let _ = window.emit(
-            "main-close-requested",
-            (),
-        );
+        if let Err(error) = window.hide() {
+            eprintln!("Could not hide tracker window: {}", error);
+        }
     }
 })
 .plugin(tauri_plugin_clipboard_manager::init())
