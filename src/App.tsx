@@ -426,42 +426,48 @@ const POE2_UNIQUE_TAB_TYPE_RANK =
     ),
   );
 
+function getUniqueStashTabType(itemType: string) {
+  const normalized = itemType
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+
+  if (
+    /^(?:(?:one|two|1|2)hand(?:ed)?)?swords?$/.test(normalized)
+  ) {
+    return "Sword";
+  }
+
+  if (normalized === "trap" || normalized === "traps") {
+    return "Trap";
+  }
+
+  return itemType;
+}
+
 function comparePoe2UniqueTabTypes(
   left: string,
   right: string,
 ) {
-  if (left === right) {
+  const leftType = getUniqueStashTabType(left);
+  const rightType = getUniqueStashTabType(right);
+
+  if (leftType === rightType) {
     return 0;
   }
 
-  const leftRank = POE2_UNIQUE_TAB_TYPE_RANK.get(
-    left === "Traps" ? "Trap" : left,
+  const leftRank =
+    POE2_UNIQUE_TAB_TYPE_RANK.get(leftType) ??
+    Number.MAX_SAFE_INTEGER;
+
+  const rightRank =
+    POE2_UNIQUE_TAB_TYPE_RANK.get(rightType) ??
+    Number.MAX_SAFE_INTEGER;
+
+  return (
+    leftRank - rightRank ||
+    leftType.localeCompare(rightType)
   );
-
-  const rightRank = POE2_UNIQUE_TAB_TYPE_RANK.get(
-    right === "Traps" ? "Trap" : right,
-  );
-
-  if (
-    leftRank !== undefined &&
-    rightRank !== undefined
-  ) {
-    return (
-      leftRank - rightRank ||
-      left.localeCompare(right)
-    );
-  }
-
-  if (leftRank !== undefined) {
-    return -1;
-  }
-
-  if (rightRank !== undefined) {
-    return 1;
-  }
-
-  // Unlisted or future item types appear at the end.
-  return left.localeCompare(right);
 }
 
 const IMPORT_NAME_ALIASES = new Map([
@@ -6466,7 +6472,9 @@ setManualRolloverReady(true);
 
   const availableTypes = useMemo(() => {
     const types = new Set<string>(
-      visibleUniques.map((unique) => unique.itemType),
+      visibleUniques.map((unique) =>
+      getUniqueStashTabType(unique.itemType),
+    ),
     );
 
     return Array.from(types).sort(
@@ -6503,7 +6511,8 @@ setManualRolloverReady(true);
       }
 
       const matchesType =
-        typeFilter === "All" || unique.itemType === typeFilter;
+        typeFilter === "All" ||
+        getUniqueStashTabType(unique.itemType) === typeFilter;
 
       return matchesSearch && matchesStatus && matchesType;
     });
@@ -6571,9 +6580,11 @@ setManualRolloverReady(true);
     const groups = new Map<string, UniqueEntry[]>();
 
     for (const unique of displayedUniques) {
-      const existing = groups.get(unique.itemType) ?? [];
+      const itemType = getUniqueStashTabType(unique.itemType);
+
+      const existing = groups.get(itemType) ?? [];
       existing.push(unique);
-      groups.set(unique.itemType, existing);
+      groups.set(itemType, existing);
     }
 
     return Array.from(groups.entries()).map(([itemType, items]) => ({
