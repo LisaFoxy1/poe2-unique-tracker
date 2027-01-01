@@ -8,7 +8,6 @@ import {
 } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { fetch } from "@tauri-apps/plugin-http";
-import { readFile } from "@tauri-apps/plugin-fs";
 import Database from "@tauri-apps/plugin-sql";
 import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -26,9 +25,9 @@ import {
 } from "./earlyAccessMigration";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
-import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
-import { read, utils } from "xlsx";
+import { utils } from "xlsx";
+import { readValidatedWorkbook } from "./workbookValidation";
 import {
   ensureEditionAvailabilitySchema,
   isCanonicalCatalogueReady,
@@ -49,6 +48,7 @@ import UniqueDetails from "./UniqueDetails";
 import ReportIssue from "./ReportIssue";
 import { fetchChallengeLeagueSchedule } from "./leagueSchedule";
 import { recoverWikiIdentityChanges } from "./catalogueIdentity";
+import { getPriceSnapshot } from "./priceSnapshot";
 import {
   chooseTrackerSnapshot,
   confirmTrackerSnapshotEra,
@@ -2886,6 +2886,11 @@ const vestigialUncertain =
 }
 
 function MainApp() {
+    useEffect(() => {
+    void getPriceSnapshot().catch(error => {
+      console.warn("Could not load unique price data:", error);
+    });
+  }, []);
   const [uniques, setUniques] = useState<UniqueEntry[]>([]);
   const [selectedUniqueId, setSelectedUniqueId] =
   useState<string | null>(null);
@@ -3087,6 +3092,7 @@ const [
 ] = useState("");
   const [hotkeyReady, setHotkeyReady] = useState(false);
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
+  const hotkeyBusyRef = useRef(false);
   const [hotkeyMessage, setHotkeyMessage] = useState(
     "Global hotkey is starting...",
   );
@@ -7064,7 +7070,7 @@ return;
 }
 
   async function identifyHoveredItemFromHotkey() {
-  if (!database || hotkeyBusy) {
+  if (!database || hotkeyBusyRef.current) {
     return;
   }
 
@@ -7078,12 +7084,7 @@ return;
     return;
   }
 
-  if (!(await isPoe2Foreground())) {
-    return;
-  }
-
-  setHotkeyBusy(true);
-  setHotkeyMessage("Copying hovered Path of Exile 2 item...");
+  hotkeyBusyRef.current = true;
 
   let capturedCursor: {
     x: number;
@@ -7091,6 +7092,16 @@ return;
   } | null = null;
 
   try {
+    if (!(await isPoe2Foreground())) {
+      return;
+    }
+
+    setHotkeyBusy(true);
+
+    setHotkeyMessage(
+      "Copying hovered Path of Exile 2 item...",
+    );
+
     try {
       const cursor = await cursorPosition();
 
@@ -7108,26 +7119,13 @@ return;
       return;
     }
 
-    const previousSequence = await invoke<number>(
-      "get_clipboard_sequence_number",
-    );
+    const clipboardText = await invoke<string>(
+  "copy_hovered_poe2_item",
+);
 
-    await invoke("send_ctrl_c");
-
-    await wait(300);
-
-    if (!(await isPoe2Foreground())) {
-      return;
-    }
-
-    const currentSequence = await invoke<number>(
-      "get_clipboard_sequence_number",
-    );
-
-    const clipboardText =
-      currentSequence !== previousSequence
-        ? await readText()
-        : "";
+if (!(await isPoe2Foreground())) {
+  return;
+}
 
     await showOverlayLoading(capturedCursor);
 
@@ -7144,14 +7142,18 @@ return;
       return;
     }
 
-    setParserTestText(clipboardText);
+    if (import.meta.env.DEV) {
+      setParserTestText(clipboardText);
+    }
 
     const result = await identifyUniqueFromClipboard(
       database,
       clipboardText,
     );
 
-    setParserTestResult(result);
+    if (import.meta.env.DEV) {
+      setParserTestResult(result);
+    }
 
     if (result.status === "matched") {
       const editionText =
@@ -7201,73 +7203,13 @@ return;
       // The overlay may not have been created yet.
     }
   } finally {
-    setHotkeyBusy(false);
-  }
+  hotkeyBusyRef.current = false;
+  setHotkeyBusy(false);
+}
 }
 
   hotkeyLookupRef.current =
     identifyHoveredItemFromHotkey;
-
-  async function readClipboardAndIdentify() {
-    if (!database) {
-      return;
-    }
-
-    try {
-      setParserTesting(true);
-      setParserTestResult(null);
-
-      const clipboardText = await readText();
-
-      if (!clipboardText.trim()) {
-        setParserTestText("");
-        setParserTestResult({
-          status: "invalid",
-          parsed: {
-            itemClass: null,
-            rarity: null,
-            name: null,
-            baseType: null,
-            canonicalName: null,
-            canonicalBaseType: null,
-            edition: "normal",
-            rawText: "",
-          },
-          message: "The clipboard does not contain any text.",
-        });
-        return;
-      }
-
-      setParserTestText(clipboardText);
-
-      const result = await identifyUniqueFromClipboard(
-        database,
-        clipboardText,
-      );
-
-      setParserTestResult(result);
-    } catch (error) {
-      console.error("Could not read and identify clipboard:", error);
-
-      setParserTestResult({
-        status: "invalid",
-        parsed: {
-          itemClass: null,
-          rarity: null,
-          name: null,
-          baseType: null,
-          canonicalName: null,
-          canonicalBaseType: null,
-          edition: "normal",
-          rawText: "",
-        },
-        message:
-          error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setParserTesting(false);
-    }
-  }
 
   async function runParserTest() {
     if (!database || !parserTestText.trim()) {
@@ -8873,19 +8815,27 @@ v.item_type,
 
       setIsImporting(true);
 
-      const fileBytes = await readFile(selected);
+      const { workbook } = await readValidatedWorkbook(
+        selected,
+        {
+          cellStyles: true,
+        },
+      );
 
-      const workbook = read(fileBytes, {
-        type: "array",
-        cellFormula: false,
-        cellHTML: false,
-        cellStyles: true,
-      });
+      if (
+  workbook.SheetNames.includes("Tracker Info") &&
+  workbook.SheetNames.includes("Profiles") &&
+  workbook.SheetNames.includes("Collection")
+) {
+  throw new Error(
+    "This appears to be a tracker snapshot. Please use Restore Snapshot instead of Import Collection.",
+  );
+}
 
       const parsedRows: ParsedImportRow[] = [];
       let missingOnlyScore = 0;
       let statusListScore = 0;
-      let oleColorEvidence = 0;
+      let colorCodedEvidence = 0;
 
       for (const sheetName of workbook.SheetNames) {
         const itemType = normalizeImportItemType(sheetName);
@@ -8995,12 +8945,12 @@ v.item_type,
             colorCodedStatus ===
               "league-owned"
           ) {
-            oleColorEvidence += 3;
+            colorCodedEvidence += 3;
           } else if (
             colorCodedStatus ===
             "unreviewed"
           ) {
-            oleColorEvidence += 1;
+            colorCodedEvidence += 1;
           }
 
           if (
@@ -9041,7 +8991,7 @@ v.item_type,
       );
 
       const suggestedMode: ImportMode =
-        oleColorEvidence >= 3
+        colorCodedEvidence >= 3
           ? "color-coded-list"
           : missingOnlyScore >
               statusListScore
@@ -11629,6 +11579,20 @@ editionSources={
     Path of Exile 2 item under your mouse.
   </p>
 
+  <p className="settings-help">
+  Releasing the configured hotkey while Path of Exile 2
+  is active sends a single Ctrl+C command to copy the
+  hovered item. If the clipboard changes, the tracker
+  reads the copied text once and processes it locally.
+  The tracker does not continuously monitor your
+  clipboard or upload its contents.
+</p>
+
+<p className="settings-help">
+  Using the lookup hotkey replaces your previous
+  clipboard contents with the copied item text.
+</p>
+
   <div
     className={`hotkey-test-status ${
       hotkeyReady ? "ready" : ""
@@ -12115,7 +12079,8 @@ editionSources={
 
 <ReportIssue version={appVersion} />
 
-            {import.meta.env.DEV && (
+            {import.meta.env.DEV &&
+              import.meta.env.VITE_SHOW_DEV_TOOLS === "true" && (
               <>
             <div className="settings-section settings-divider-section">
               <h3>Discovery Popup Tests</h3>
@@ -12187,19 +12152,6 @@ Perching Staff
               />
 
               <div className="parser-test-actions">
-                <button
-                  type="button"
-                  className="reset-settings-button"
-                  disabled={parserTesting || !database}
-                  onClick={() =>
-                    void readClipboardAndIdentify()
-                  }
-                >
-                  {parserTesting
-                    ? "Reading Clipboard..."
-                    : "Read Clipboard & Identify"}
-                </button>
-
                 <button
                   type="button"
                   className="reset-settings-button"

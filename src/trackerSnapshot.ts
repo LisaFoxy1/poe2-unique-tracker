@@ -1,9 +1,14 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { writeFile } from "@tauri-apps/plugin-fs";
 import Database from "@tauri-apps/plugin-sql";
-import { read, utils, write } from "xlsx";
+import { utils, write, type WorkBook } from "xlsx";
+import {
+  readValidatedWorkbook,
+  validateWorkbookBounds,
+  validateWorkbookSize,
+} from "./workbookValidation";
 import { isCanonicalCatalogueReady } from "./catalogueSync";
 import { FULL_RELEASE_CUTOFF } from "./releaseTransition";
 
@@ -90,6 +95,7 @@ type ParsedSnapshot = {
   earlyAccessEditions: SnapshotEdition[];
   fileName: string;
   path: string;
+  fileHash: string;
   exportedAt: string;
   activeProfileId: string;
   profiles: SnapshotProfile[];
@@ -104,6 +110,7 @@ export type TrackerSnapshotPreview = {
   targetEra: SnapshotEra;
   fileName: string;
   path: string;
+  fileHash: string;
   exportedAt: string;
   activeProfileId: string;
   profiles: Array<{
@@ -322,7 +329,7 @@ function getInfoValue(
 }
 
 function getRequiredSheet(
-  workbook: ReturnType<typeof read>,
+  workbook: WorkBook,
   name: string,
 ) {
   const sheet = workbook.Sheets[name];
@@ -368,7 +375,7 @@ function detectSnapshotEra(
 }
 
 function parseEarlyAccessCatalogue(
-  workbook: ReturnType<typeof read>,
+  workbook: WorkBook,
 ): SnapshotCatalogueItem[] {
   const sheet = getRequiredSheet(
     workbook,
@@ -443,7 +450,7 @@ function parseEarlyAccessCatalogue(
 }
 
 function parseEarlyAccessEditions(
-  workbook: ReturnType<typeof read>,
+  workbook: WorkBook,
   catalogue: SnapshotCatalogueItem[],
 ): SnapshotEdition[] {
   const sheet = getRequiredSheet(
@@ -513,14 +520,20 @@ function parseEarlyAccessEditions(
 async function parseSnapshotFile(
   path: string,
 ): Promise<ParsedSnapshot> {
-  const fileBytes = await readFile(path);
-
-  const workbook = read(fileBytes, {
-    type: "array",
-    cellFormula: false,
-    cellHTML: false,
-    cellStyles: false,
+  const { workbook, fileBytes } =
+  await readValidatedWorkbook(path, {
+    xlsxOnly: true,
   });
+
+const digest = await crypto.subtle.digest(
+  "SHA-256",
+  new Uint8Array(fileBytes).buffer,
+);
+
+const fileHash = Array.from(
+  new Uint8Array(digest),
+  (byte) => byte.toString(16).padStart(2, "0"),
+).join("");
 
   const infoSheet = getRequiredSheet(
     workbook,
@@ -818,6 +831,7 @@ if (version === 2) {
   earlyAccessCatalogue,
   earlyAccessEditions,
   fileName: fileNameFromPath(path),
+    fileHash,
     path,
     exportedAt,
     activeProfileId,
@@ -1218,20 +1232,21 @@ function makeBackupFileName(
 }
 
 function workbookToBytes(
-  workbook: ReturnType<
-    typeof utils.book_new
-  >,
+  workbook: ReturnType<typeof utils.book_new>,
 ) {
-  const workbookBytes =
-    write(workbook, {
-      bookType: "xlsx",
-      type: "array",
-      compression: true,
-    }) as ArrayBuffer;
+  validateWorkbookBounds(workbook);
 
-  return new Uint8Array(
-    workbookBytes,
-  );
+  const workbookBytes = write(workbook, {
+    bookType: "xlsx",
+    type: "array",
+    compression: true,
+  }) as ArrayBuffer;
+
+  const bytes = new Uint8Array(workbookBytes);
+
+  validateWorkbookSize(bytes.byteLength);
+
+  return bytes;
 }
 
 export async function exportTrackerSnapshot(
@@ -1355,6 +1370,7 @@ function buildSnapshotPreview(
     targetEra,
     fileName: parsed.fileName,
     path: parsed.path,
+    fileHash: source.fileHash,
     exportedAt: parsed.exportedAt,
     activeProfileId: parsed.activeProfileId,
     collectionRows: parsed.collection.length,
@@ -1408,6 +1424,7 @@ export async function confirmTrackerSnapshotEra(
   );
 
   if (
+    source.fileHash !== preview.fileHash ||
     source.era !== "unknown" ||
     source.version !== preview.version ||
     source.exportedAt !== preview.exportedAt
@@ -1442,6 +1459,7 @@ const restoreMode = getSnapshotRestoreMode(
 );
 
 if (
+  source.fileHash !== preview.fileHash ||
   source.era !== preview.era ||
   source.version !== preview.version ||
   source.exportedAt !== preview.exportedAt ||

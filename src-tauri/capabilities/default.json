@@ -16,6 +16,9 @@
     },
     {
       "url": "mailto:contact@bloomcat.dev[?]*"
+    },
+    {
+      "url": "https://poe.ninja/poe2/economy/**"
     }
   ]
 },
@@ -23,6 +26,7 @@
     "sql:allow-select",
     "sql:allow-execute",
     "fs:allow-read-file",
+    "fs:allow-stat",
     "fs:allow-write-file",
     {
       "identifier": "http:default",
@@ -32,10 +36,12 @@
         },
         {
           "url": "https://www.poe2wiki.net/images/**"
+        },
+        {
+          "url": "https://lisafoxy1.github.io/poe2-price-data/prices.json"
         }
       ]
     },
-    "clipboard-manager:allow-read-text",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
     "core:webview:allow-create-webview-window",
@@ -46,9 +52,8 @@
     "core:window:allow-set-focus",
     "core:window:allow-minimize",
     "core:window:allow-unminimize",
-    "allow-send-ctrl-c",
     "allow-is-poe2-foreground",
-    "allow-get-clipboard-sequence-number",
+    "allow-copy-hovered-poe2-item",
     "allow-restart-tracker-for-release",
     "allow-execute-sqlite-transaction",
     "allow-write-tracker-backup",

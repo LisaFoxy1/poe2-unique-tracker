@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fetchUniqueImage } from "./wikiUniqueImage";
 import { fetchUniqueAcquisition } from "./wikiUniqueAcquisition";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import UniquePricePanel from "./UniquePricePanel";
 
 type UniqueDetailsProps = {
   unique: {
@@ -10,6 +11,7 @@ type UniqueDetailsProps = {
     baseType: string | null;
     itemType: string;
     variantLabel: string | null;
+    isLegacyOnly?: boolean;
   };
   collectionName: string;
   collectionStatus: string;
@@ -184,8 +186,9 @@ useEffect(() => {
           </div>
         </div>
 
-        <div className="unique-details-section">
-          <h3>How to obtain</h3>
+        <div className="unique-details-bottom">
+          <div className="unique-details-section">
+            <h3>How to obtain</h3>
 
           {acquisitionLoading ? (
   <p>Loading acquisition information...</p>
@@ -219,6 +222,13 @@ useEffect(() => {
               {wikiError}
             </p>
           )}
+        </div>
+
+        <UniquePricePanel
+          unique={unique}
+          collectionName={collectionName}
+        />
+
         </div>
       </div>
     </section>

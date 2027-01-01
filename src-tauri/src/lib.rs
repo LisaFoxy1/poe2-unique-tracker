@@ -42,7 +42,6 @@ struct SqliteTransactionStatement {
     params: Vec<String>,
 }
 
-#[tauri::command]
 fn send_ctrl_c() -> Result<(), String> {
     if !is_poe2_foreground()? {
     return Err("Path of Exile 2 is not the active window.".to_string());
@@ -115,8 +114,7 @@ fn get_foreground_process_name() -> Result<String, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-#[tauri::command]
-fn get_foreground_process_name() -> Result<String, String> {
+fn get_clipboard_sequence_number() -> Result<u32, String> {
     Ok(String::new())
 }
 
@@ -190,6 +188,67 @@ fn get_clipboard_sequence_number() -> Result<u32, String> {
 #[tauri::command]
 fn get_clipboard_sequence_number() -> Result<u32, String> {
     Err("Clipboard sequence checking is only available on Windows.".to_string())
+}
+
+#[tauri::command]
+async fn copy_hovered_poe2_item(
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+
+        static LOOKUP_LOCK: std::sync::Mutex<()> =
+            std::sync::Mutex::new(());
+
+        let _guard = match LOOKUP_LOCK.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return Ok(String::new()),
+        };
+
+        if !is_poe2_foreground()? {
+            return Ok(String::new());
+        }
+
+        let previous_sequence =
+            get_clipboard_sequence_number()?;
+
+        send_ctrl_c()?;
+
+        std::thread::sleep(
+            Duration::from_millis(300),
+        );
+
+        if !is_poe2_foreground()? {
+            return Ok(String::new());
+        }
+
+        let current_sequence =
+            get_clipboard_sequence_number()?;
+
+        if current_sequence == previous_sequence {
+            return Ok(String::new());
+        }
+
+        let text = app
+            .clipboard()
+            .read_text()
+            .map_err(|error| error.to_string())?;
+
+        if !is_poe2_foreground()?
+            || get_clipboard_sequence_number()?
+                != current_sequence
+        {
+            return Ok(String::new());
+        }
+
+        if text.len() > 64 * 1024 {
+            return Ok(String::new());
+        }
+
+        Ok(text)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -380,6 +439,13 @@ fn write_tracker_backup(
     bytes: Vec<u8>,
 ) -> Result<String, String> {
     use std::io::Write;
+
+    if bytes.len() > 64 * 1024 * 1024 {
+    return Err(
+        "The backup exceeds the 64 MB size limit."
+            .to_string(),
+    );
+}
 
     let directory_path =
         std::path::PathBuf::from(directory);
@@ -594,10 +660,9 @@ pub fn run() {
 .plugin(tauri_plugin_dialog::init())
 .plugin(tauri_plugin_opener::init())
 .invoke_handler(tauri::generate_handler![
-    send_ctrl_c,
+    copy_hovered_poe2_item,
     get_foreground_process_name,
     is_poe2_foreground,
-    get_clipboard_sequence_number,
     restart_tracker_for_release,
     execute_sqlite_transaction,
     write_tracker_backup,

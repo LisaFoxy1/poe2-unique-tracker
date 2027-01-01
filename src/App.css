@@ -1481,3 +1481,65 @@ button.tracking-badge:not(.active):hover {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.unique-details-bottom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.unique-price-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.unique-price-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: #a79d8e;
+}
+
+.unique-price-controls select {
+  padding: 9px 12px;
+  border: 1px solid #494034;
+  border-radius: 6px;
+  background: #171411;
+  color: #e8dfd1;
+  font: inherit;
+  width: 100%;
+}
+
+.unique-price-value {
+  margin-top: 20px;
+  font-size: 24px;
+  font-weight: 600;
+  color: #f2d398;
+}
+
+@media (max-width: 900px) {
+  .unique-details-bottom {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+
+.unique-price-result {
+  margin-top: 20px;
+}
+
+.unique-price-result + .unique-price-result {
+  border-top: 1px solid #3c352d;
+  padding-top: 12px;
+}
+
+.unique-price-result .unique-price-value {
+  margin-top: 8px;
+}
+
+.unique-details-section .unique-price-warning {
+  color: #e6b66f;
+  font-size: 12px;
+}
